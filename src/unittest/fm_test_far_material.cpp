@@ -67,11 +67,78 @@ public:
 		setFmLightDecodeTable();
 		TEST(testOpaqueUnderCover);
 		TEST(testCoverOccupancy);
+		TEST(testLeafCanopy);
+		TEST(testSourceLiquidSurface);
 		TEST(testOpaqueSurfaceVote);
 		TEST(testFarCoverRendering);
 		TEST(testOverlayAndNearTextures);
 		TEST(testTextureDefinitionAndClassification);
 		TEST(testOpaqueFarImage);
+	}
+
+	void testSourceLiquidSurface()
+	{
+		FmMockGameDef gamedef;
+		ItemDefinition item;
+		item.type = ITEM_NODE;
+		item.name = "test:water";
+		ContentFeatures water;
+		water.name = item.name;
+		water.drawtype = NDT_LIQUID;
+		water.liquid_type = LIQUID_SOURCE;
+		const auto source = gamedef.registerNode(item, std::move(water));
+		const auto stone = gamedef.addSimpleNode("stone", 42);
+		gamedef.finalize();
+		std::array<MapNode, 8> samples;
+		samples.fill(MapNode(stone));
+		for (const size_t i : {0u, 4u, 5u, 7u})
+			samples[i] = MapNode(source);
+		auto selected = world_merge::selectFarNodeIndex(samples, nullptr, gamedef.ndef());
+		UASSERT(selected && samples[*selected].getContent() == source);
+		samples.fill(MapNode(CONTENT_AIR));
+		for (const size_t i : {1u, 2u, 3u, 6u})
+			samples[i] = MapNode(source);
+		selected = world_merge::selectFarNodeIndex(samples, nullptr, gamedef.ndef());
+		UASSERT(selected && samples[*selected].getContent() == source);
+		samples.fill(MapNode(stone));
+		for (const size_t i : {1u, 2u, 3u, 6u})
+			samples[i] = MapNode(source);
+		std::array<bool, 8> exposed{};
+		for (const size_t i : {0u, 4u, 5u, 7u})
+			exposed[i] = true;
+		selected = world_merge::selectFarNodeIndex(samples, &exposed, gamedef.ndef());
+		UASSERT(selected && samples[*selected].getContent() == stone);
+	}
+
+	void testLeafCanopy()
+	{
+		FmMockGameDef gamedef;
+		ItemDefinition item;
+		item.type = ITEM_NODE;
+		item.name = "test:leaves";
+		ContentFeatures leaves;
+		leaves.name = item.name;
+		leaves.groups["leaves"] = 1;
+		leaves.drawtype = NDT_ALLFACES_OPTIONAL;
+		const auto leaf = gamedef.registerNode(item, std::move(leaves));
+		item.name = "test:trunk";
+		ContentFeatures trunk;
+		trunk.name = item.name;
+		trunk.groups["tree"] = 1;
+		trunk.drawtype = NDT_NORMAL;
+		const auto wood = gamedef.registerNode(item, std::move(trunk));
+		const auto stone = gamedef.addSimpleNode("stone", 42);
+		gamedef.finalize();
+		std::array<MapNode, 8> samples;
+		samples.fill(MapNode(CONTENT_AIR));
+		samples[0] = samples[1] = MapNode(leaf);
+		samples[3] = MapNode(wood);
+		auto selected = world_merge::selectFarNodeIndex(samples, nullptr, gamedef.ndef());
+		UASSERT(selected && samples[*selected].getContent() == leaf);
+		samples.fill(MapNode(leaf));
+		samples[3] = MapNode(stone);
+		selected = world_merge::selectFarNodeIndex(samples, nullptr, gamedef.ndef());
+		UASSERT(selected && samples[*selected].getContent() == stone);
 	}
 
 	void testOpaqueUnderCover()
@@ -182,6 +249,16 @@ public:
 			UASSERTEQ(u32, tile.layers[0].shader_id, 99);
 			UASSERTEQ(u32, tile.layers[1].texture_id, 45);
 		}
+		visuals.fm_far_leaf_overlays = std::make_unique<TileLayer[]>(6);
+		visuals.fm_far_leaf_overlays[0] = visuals.tiles[0].layers[1];
+		visuals.fm_far_leaf_overlays[0].shader_id = 100;
+		for (const int far_step : {0, 2}) {
+			auto data = gamedef.makeMMD(false, far_step);
+			TileSpec tile;
+			getNodeTileN(MapNode(cover), {0, 0, 0}, 0, &data, tile);
+			UASSERTEQ(u32, tile.layers[1].texture_id, 45);
+			UASSERTEQ(u32, tile.layers[1].shader_id, far_step ? 100 : 99);
+		}
 		const auto stone = gamedef.addSimpleNode("stone", 46);
 		auto data = gamedef.makeMMD();
 		TileSpec tile;
@@ -209,8 +286,13 @@ public:
 		liquid.alpha = ALPHAMODE_BLEND;
 		UASSERT(!farmesh::isTransparentCover(liquid));
 		UASSERT(!farmesh::isOpaqueStructure(liquid));
+		ContentFeatures leaf;
+		UASSERT(!farmesh::isLeaf(leaf));
+		leaf.groups["leaves"] = 1;
+		UASSERT(farmesh::isLeaf(leaf));
+		leaf.groups["leaves"] = 0;
+		UASSERT(!farmesh::isLeaf(leaf));
 	}
-
 
 	void testOpaqueFarImage()
 	{

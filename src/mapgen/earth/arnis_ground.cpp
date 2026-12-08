@@ -16,7 +16,9 @@
 #include "arnis-cpp/src/land_cover/osm_water_override.h"
 #include "arnis-cpp/src/land_cover/naturalize.h"
 #include "arnis-cpp/src/osm_parser.h"
+#include "arnis-cpp/src/landmarks.h"
 #include "arnis-cpp/src/elevation/peaks.h"
+#include "arnis-cpp/src/data_processing.h"
 #include "arnis-cpp/src/water_depth.h"
 #include "arnis-cpp/src/water_detail.h"
 #include "arnis-cpp/src/world_editor/floor_state.h"
@@ -92,7 +94,7 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 {
 	const bool collect_graded = args.terrain_enabled() && !args.aws_only_elevation;
 	const bool automatic_height = !args.vanilla_height && !args.disable_height_limit &&
-								  !args.luanti && is_earth(args.body) &&
+								  !args.sandbox() && is_earth(args.body) &&
 								  !args.one_world_enabled();
 	const bool wants_structures = automatic_height && !args.skip_objects() &&
 								  args.mode != GenerationMode::Blueprint;
@@ -100,8 +102,7 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 			args.use_3d && !args.skip_objects(), wants_structures,
 			args.overture && wants_structures, collect_graded,
 			collect_graded && !args.skip_objects());
-	if (args.resolved_props().has(arnis::structures::Prop::Landmark) && args.buildings &&
-			!args.skip_objects()) {
+	if (landmarks::placed(args)) {
 		auto landmark_models = elevation::landmark_tall_models_in(osm, bbox);
 		hints.tall_models.insert(
 				hints.tall_models.end(), landmark_models.begin(), landmark_models.end());
@@ -187,7 +188,7 @@ void resolve_flat_overture(FlatHeightOverflow &overflow,
 
 int extended_min_y_for(const Args &args)
 {
-	if (args.disable_height_limit && !args.bedrock && !args.luanti) {
+	if (args.disable_height_limit && args.java()) {
 		if (const auto range = existing_java_tall_range(args))
 			return range->first;
 		return world_utils::TALL_DATAPACK_FULL_RANGE.first;
@@ -197,6 +198,8 @@ int extended_min_y_for(const Args &args)
 
 int extended_max_y_for(const Args &args)
 {
+	if (args.hytale)
+		return HYTALE_MAX_Y;
 	if (args.bedrock)
 		return 512;
 	if (args.luanti)
@@ -208,6 +211,8 @@ int extended_max_y_for(const Args &args)
 
 int world_top_y_for(const Args &args)
 {
+	if (args.hytale)
+		return HYTALE_MAX_Y;
 	if (!args.disable_height_limit || args.luanti)
 		return world_editor::DEFAULT_MAX_Y;
 	if (args.bedrock)
@@ -223,7 +228,7 @@ int min_ground_level_for(const Args &args)
 
 bool auto_height_for(const Args &args)
 {
-	return !args.vanilla_height && !args.disable_height_limit && !args.luanti &&
+	return !args.vanilla_height && !args.disable_height_limit && !args.sandbox() &&
 		   is_earth(args.body) && !args.one_world_enabled();
 }
 
@@ -309,9 +314,20 @@ GroundFrame GroundFrame::from_args(const Args &args, const geographic::LLBBox &b
 					stored.blocks_per_meter, stored.ground_level, soft_top});
 		}
 		try {
-			return projected(bbox, spec.scale,
+			auto frame = projected(bbox, spec.scale,
 					static_cast<std::size_t>(one_world::ground_pad_blocks(args.scale)),
 					policy, spec.origin);
+			if (args.one_world_run->unit && frame.mercator) {
+				const auto &job = args.one_world_run->unit->job;
+				const cartesian::XZBBoxRect job_rect{{job[0], job[1]}, {job[2], job[3]}};
+				try {
+					frame.anchor = projection::llbbox_for_rect(*frame.mercator, job_rect);
+				} catch (const std::exception &) {
+					// Rust drops only the optional anchor when its rectangle cannot
+					// be projected; keep the otherwise valid One World frame.
+				}
+			}
+			return frame;
 		} catch (const std::exception &) {
 			// ProjectionSpec::transformer in Rust returns an error for a bbox
 			// outside the supported projected domain, and GroundFrame deliberately
@@ -346,7 +362,8 @@ GroundFrame GroundFrame::projected(const geographic::LLBBox &bbox, double scale,
 
 double GroundFrame::anchor_lat(const geographic::LLBBox &bbox) const
 {
-	return (bbox.min().lat() + bbox.max().lat()) * 0.5;
+	const auto &bounds = anchor.value_or(bbox);
+	return (bounds.min().lat() + bounds.max().lat()) * 0.5;
 }
 
 std::pair<int, int> GroundFrame::origin_for(const geographic::LLBBox &bbox) const
@@ -359,8 +376,9 @@ std::pair<int, int> GroundFrame::origin_for(const geographic::LLBBox &bbox) cons
 
 biome::Climate GroundFrame::climate(const geographic::LLBBox &bbox) const
 {
-	return climate::classify_bbox(
-			bbox.min().lat(), bbox.min().lng(), bbox.max().lat(), bbox.max().lng());
+	const auto &bounds = anchor.value_or(bbox);
+	return climate::classify_bbox(bounds.min().lat(), bounds.min().lng(),
+			bounds.max().lat(), bounds.max().lng());
 }
 
 std::pair<climate::GeoFunction, std::pair<int, int>> GroundFrame::geography(
@@ -486,6 +504,12 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 	// the water-carve floor, so setting bounds later in generate_world would fit
 	// against stale/default limits (notably for tall Java worlds and One World).
 	world_editor::set_world_bounds(extended_min_y_for(args), world_top_y_for(args));
+	// Rust installs the water carve policy before either the elevation or flat
+	// ground path. Refresh it for every run so flat generation cannot inherit
+	// the previous world's river/water-detail settings.
+	water_depth::set_crossing_carve(
+			{args.river_bed == RiverBed::Off ? 0 : water_depth::MAX_WATER_DEPTH,
+					args.water_detail, args.scale});
 	// Rust only collects tall-model hints when 3D placement is enabled. Enforce
 	// that policy here too, including callers that supply TerrainHints directly
 	// instead of going through generate_ground_data_from_osm(). Natural peaks
@@ -563,9 +587,6 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 	std::optional<int> elevation_lowest_y;
 	if (args.terrain_enabled()) {
 		try {
-			water_depth::set_crossing_carve(
-					{args.river_bed == RiverBed::Off ? 0 : water_depth::MAX_WATER_DEPTH,
-							args.water_detail, args.scale});
 			int max_carve_depth =
 					cover ? water_detail::max_carve_depth(args.water_detail,
 									water_depth::estimate_max_carve_depth(
@@ -745,8 +766,12 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 			ground.set_ecoregion_map(std::move(map));
 	if (args.climate_mode == climate::ClimateMode::PerPosition && earth) {
 		auto [geo, align] = frame.geography(bbox, final_width, final_height);
+		const double lon_per_block =
+				frame.mercator
+						? frame.mercator->lon_for_x(1.0) - frame.mercator->lon_for_x(0.0)
+						: geo(1.0, 0.0).second - geo(0.0, 0.0).second;
 		ground.climate_field = std::make_shared<const climate::ClimateField>(
-				geo, align, final_width, final_height);
+				geo, align, final_width, final_height, lon_per_block);
 	}
 	int base = ground.base_level(args.ground_level);
 	if (args.one_world_run && args.disable_height_limit && ground.elevation_enabled) {
@@ -1457,9 +1482,12 @@ bool Ground::inside_rotation_mask(int x, int z) const
 	const double dx = x - m.cx, dz = z - m.cz;
 	const double ox = dx * m.cos + dz * m.neg_sin + m.cx,
 				 oz = -dx * m.neg_sin + dz * m.cos + m.cz;
-	constexpr double eps = 1e-9;
-	return ox >= m.orig_min_x - eps && ox <= m.orig_max_x + eps &&
-		   oz >= m.orig_min_z - eps && oz <= m.orig_max_z + eps;
+	// Treat a world column as its full square, matching the turned-area outline.
+	// Rotating only its centre drops edge columns whose squares still overlap the
+	// original extract, leaving holes in land cover along oblique boundaries.
+	const double reach = 0.5 + 0.5 * (std::abs(m.cos) + std::abs(m.neg_sin)) + 1e-9;
+	return ox >= m.orig_min_x - reach && ox <= m.orig_max_x + reach &&
+		   oz >= m.orig_min_z - reach && oz <= m.orig_max_z + reach;
 }
 void Ground::set_land_cover_data(
 		land_cover::LandCoverData data, std::size_t world_width, std::size_t world_height)

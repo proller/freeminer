@@ -483,11 +483,20 @@ if(BUILD_BENCHMARKS)
 	add_subdirectory(benchmark)
 endif()
 
+# fm:
+include(fm_mandelbulber2_sources)
+# ===
+
+
 # Source files that are identical between server & client builds.
 # This means they don't use or include anything that depends on the
 # CHECK_CLIENT_BUILD() macro. If you wrongly add something here there will be
 # a compiler error and you need to instead add it to client_SRCS or common_SRCS.
 set(independent_SRCS
+	# fm: distance-dependent noise
+	fm_noise.cpp
+	# ===
+
 	activeobject.cpp
 	chat.cpp
 	content_nodemeta.cpp
