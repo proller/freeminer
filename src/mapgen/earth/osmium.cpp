@@ -1236,6 +1236,11 @@ arnis::Args earth_arnis_args()
 	read_optional_string("mapillary_facade_debug_dir", arnis.mapillary_facade_debug_dir);
 	read_string("mapillary_facade_debug_walls", arnis.mapillary_facade_debug_walls);
 	read_optional_string("building_facades_dir", arnis.building_facades_dir);
+	{
+		std::string building_values;
+		if (get_setting("building_values", building_values) && !building_values.empty())
+			arnis.building_values = std::filesystem::path(std::move(building_values));
+	}
 
 	// Cave tuning and tree-library paths.
 	read_optional_string("cave_biomes", arnis.cave_biomes);
