@@ -130,6 +130,8 @@ public:
 	}
 	std::string get(const std::string &key) const { return view().get(key); }
 	operator const tags_t &() const { return view(); }
+	const tags_t &read_view() const { return view(); }
+	tags_t &mutable_view() { return writable(); }
 
 private:
 	void assign(tags_t tags)

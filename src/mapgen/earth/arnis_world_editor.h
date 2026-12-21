@@ -1086,6 +1086,8 @@ struct WorldEditor
 	static std::tuple<int, int, int, int> panel_axes(std::int8_t facing);
 	bool place_decal_panel(int x, int y, int z, std::int8_t facing,
 			const decals::DecalKey &key, bool glow = false, bool require_hosts = false);
+	bool decal_panel_fits(
+			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key) const;
 	bool place_decal(
 			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key);
 	static std::pair<int, int> panel_left_anchor(
