@@ -257,6 +257,47 @@ bool mostly_inside(const std::vector<arnis::ProcessedNode> &ring,
 			});
 }
 
+// fm: Keep one model anchor and footprint on the extract-wide source element
+// before osmium.cpp builds clipped chunk views. Rust uses this to keep a large
+// model and every building hidden under it aligned across streaming boundaries.
+struct ModelFootprint
+{
+	std::int64_t sum_x = 0;
+	std::int64_t sum_z = 0;
+	std::int64_t count = 0;
+	int min_x = std::numeric_limits<int>::max();
+	int min_z = std::numeric_limits<int>::max();
+	int max_x = std::numeric_limits<int>::lowest();
+	int max_z = std::numeric_limits<int>::lowest();
+
+	void add(const arnis::ProcessedNode &node)
+	{
+		sum_x += node.x;
+		sum_z += node.z;
+		++count;
+		min_x = std::min(min_x, node.x);
+		min_z = std::min(min_z, node.z);
+		max_x = std::max(max_x, node.x);
+		max_z = std::max(max_z, node.z);
+	}
+
+	void write(arnis::tags_t &tags) const
+	{
+		if (count > 0)
+			tags.insert_or_assign("arnis:model_footprint",
+					std::to_string(sum_x / count) + " " + std::to_string(sum_z / count) +
+							" " + std::to_string(min_x) + " " + std::to_string(min_z) +
+							" " + std::to_string(max_x) + " " + std::to_string(max_z));
+	}
+};
+
+bool needs_model_footprint(const arnis::tags_t &tags)
+{
+	return tags.contains("building") || tags.contains("building:part") ||
+		   tags.contains("3dmr") || tags.contains("wikidata");
+}
+// ===
+
 } // namespace
 
 class MyHandler : public osmium::handler::Handler
@@ -270,7 +311,7 @@ public:
 	std::uint64_t unresolved_node_refs = 0;
 	std::uint64_t total_node_refs = 0;
 	std::uint64_t ways_missing_nodes = 0;
-	std::unordered_map<std::uint64_t, arnis::tags_t> tagged_node_tags;
+	std::unordered_map<std::uint64_t, arnis::NodeTags> tagged_node_tags;
 	std::unordered_map<std::uint64_t, std::size_t> way_indices;
 	struct PendingRelation
 	{
@@ -300,7 +341,8 @@ public:
 		arnis::osm_parser::filter_tags(tags);
 		if (tags.empty())
 			return;
-		tagged_node_tags.emplace(id, tags);
+		arnis::NodeTags shared_tags(std::move(tags));
+		tagged_node_tags.emplace(id, shared_tags);
 		arnis::WorldEditor editor;
 		editor.mg = mg;
 		editor.set_ground_origin(mg->node_min.X, mg->node_min.Z);
@@ -310,7 +352,7 @@ public:
 		const int z = position.Y;
 		arnis::ProcessedNode processed_node;
 		processed_node.id = id;
-		processed_node.tags = std::move(tags);
+		processed_node.tags = shared_tags;
 		processed_node.x = x;
 		processed_node.z = z;
 		processed_node.y = editor.node_to_position(node).Y;
@@ -384,6 +426,15 @@ public:
 			if (const auto frame = arnis::field_texture::frame_tag(processed_way.nodes))
 				processed_way.tags.insert_or_assign(frame->first, frame->second);
 		}
+		// fm: This tag must be calculated from whole source geometry, before
+		// chunk views clip the way and alter its centroid.
+		if (needs_model_footprint(processed_way.tags)) {
+			ModelFootprint footprint;
+			for (const auto &node : processed_way.nodes)
+				footprint.add(node);
+			footprint.write(processed_way.tags);
+		}
+		// ===
 		arnis::fortifications::mark_grounds_area(
 				processed_way.tags, {processed_way.nodes}, {});
 		// This handler populates an extract-wide cache shared by many mapchunks.
@@ -750,6 +801,16 @@ public:
 					pending.relation.members.end(), [](const auto &member) {
 						return member.role == arnis::ProcessedMemberRole::Inner;
 					});
+			// fm: As with ways, compute this from the whole relation before any
+			// chunk-specific member clipping is performed.
+			if (needs_model_footprint(pending.relation.tags)) {
+				ModelFootprint footprint;
+				for (const auto &member : pending.relation.members)
+					for (const auto &node : member.way->nodes)
+						footprint.add(node);
+				footprint.write(pending.relation.tags);
+			}
+			// ===
 			// fm: Rust removes only redundant standalone closed area ways. Do not
 			// strip tag values in place: a differently classified outer may still
 			// represent an independent water or land-use feature.
@@ -968,6 +1029,7 @@ arnis::Args earth_arnis_args()
 	// Core generation and terrain settings.
 	read_double("scale", arnis.scale);
 	read_double("height_multiplier", arnis.height_multiplier);
+	read_double("flood_level", arnis.flood_level);
 	read_double("celestial_latitude_degrees", arnis.celestial_latitude_degrees);
 	read_int("ground_level", arnis.ground_level);
 	read_double("rotation", arnis.rotation);
@@ -1734,7 +1796,7 @@ void generate_cached_arnis(
 	if (!arnis::generate_world(editor, chunk.elements, args, *chunk.flood_fill_cache,
 				*chunk.building_footprints, true, tile.prepared_buildings.get(),
 				tile.facade_job.get(), std::nullopt, tile.shared_bridges.get(),
-				&tile.overture_hints))
+				&tile.overture_hints, &tile.elements))
 		// ===
 		errorstream << "Earth: Arnis world generation failed; check generation options "
 					   "and provider configuration\n";
