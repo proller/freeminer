@@ -107,21 +107,51 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 			args.overture && wants_structures, collect_graded,
 			collect_graded && !args.skip_objects());
 	if (landmarks::placed(args)) {
-		auto landmark_models = elevation::landmark_tall_models_in(osm, bbox);
+		// Align-to-streets has not settled the map turn at this preflight; Rust
+		// conservatively counts every drawing then, but filters fixed-turn models
+		// once the turn is known.
+		const auto rotation = args.align_to_streets
+									  ? std::optional<double>{}
+									  : std::optional<double>{args.rotation};
+		auto landmark_models = elevation::landmark_tall_models_in(osm, bbox, rotation);
 		hints.tall_models.insert(
 				hints.tall_models.end(), landmark_models.begin(), landmark_models.end());
 		// Rust also reserves terrain height for published entry schematics. Street
 		// alignment settles the world turn later, so every listed quarter-turn
 		// compatible drawing must count during that preflight.
-		if (args.use_3d && !args.skip_objects() && args.buildings && args.scale == 1.0) {
+		if (args.use_3d && !args.skip_objects() && args.buildings && args.scale == 1.0 &&
+				is_earth(args.body)) {
+			constexpr int max_levelled_spread = 16;
 			const auto rotation = args.align_to_streets
 										  ? std::optional<double>{}
 										  : std::optional<double>{args.rotation};
-			for (const auto &model : building_values::entry_drawings_in(
-						 osm, assets::path("building_entries.json"), rotation))
-				hints.tall_models.push_back(
-						{model.lat, model.lon,
-								static_cast<double>(model.size[1] - model.origin[1])});
+			geographic::LLBBox entries_area = bbox;
+			std::filesystem::path entry_pin_dir;
+			const std::filesystem::path *entry_pin = nullptr;
+			bool pin_unknown_squares = false;
+			if (args.one_world_run && args.one_world_run->unit &&
+					!args.one_world_run->unit->job_dir.empty()) {
+				const auto &run = *args.one_world_run;
+				const auto &job = run.unit->job;
+				try {
+					const cartesian::XZBBoxRect job_rect{
+							{job[0], job[1]}, {job[2], job[3]}};
+					const projection::WebMercatorProjection job_projection(
+							run.origin_lat, run.origin_lon, args.scale);
+					entries_area = projection::llbbox_for_rect(job_projection, job_rect);
+					entry_pin_dir = run.unit->job_dir / "building_entries";
+					entry_pin = &entry_pin_dir;
+					pin_unknown_squares = run.unit->extending;
+				} catch (const std::exception &) {
+					// Use the requested area when a malformed job rectangle cannot be projected.
+				}
+			}
+			for (const auto &model : building_values::entry_drawings_in(osm,
+						 assets::path("building_entries.json"), rotation, &entries_area,
+						 entry_pin, pin_unknown_squares))
+				hints.tall_models.push_back({model.lat, model.lon,
+						static_cast<double>(model.size[1] - model.origin[1] +
+											(model.levelled ? max_levelled_spread : 0))});
 		}
 	}
 	// Rust only lets generated structures affect height fitting when the run
