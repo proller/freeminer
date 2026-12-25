@@ -27,7 +27,11 @@
 #include "mapgen/earth/osmium-inl.h"
 #include "mapgen/earth/arnis-cpp/src/args.h"
 #include "mapgen/earth/fm_osm_relation_tags.h"
+#include "mapgen/earth/http.h"
 #include "settings.h"
+#if USE_OSMIUM_TOOL
+#include "mapgen/earth/osmium-tool/src/command_extract.hpp"
+#endif
 #if !defined(FILE_INCLUDED)
 #include <osmium/area/assembler.hpp>
 #include <osmium/area/multipolygon_manager.hpp>
@@ -473,13 +477,13 @@ public:
 					value != processed.tags.end())
 				inherited.emplace_back("piste:name", value->second);
 			else if (const auto value = processed.tags.find("name");
-					 value != processed.tags.end())
+					value != processed.tags.end())
 				inherited.emplace_back("piste:name", value->second);
 			if (const auto value = processed.tags.find("piste:ref");
 					value != processed.tags.end())
 				inherited.emplace_back("piste:ref", value->second);
 			else if (const auto value = processed.tags.find("ref");
-					 value != processed.tags.end())
+					value != processed.tags.end())
 				inherited.emplace_back("piste:ref", value->second);
 			const bool has_type = std::any_of(inherited.begin(), inherited.end(),
 					[](const auto &tag) { return tag.first == "piste:type"; });
@@ -1388,6 +1392,147 @@ arnis::Args earth_arnis_args()
 	}
 
 	return arnis;
+}
+
+namespace
+{
+const auto floor01 = [](const auto &v, const float &div) { return floor(v * div) / div; };
+}
+
+std::string bboxToString(const ll &start, const ll &end)
+{
+	std::stringstream bboxs;
+	bboxs << start.lon << "," << start.lat << "," << end.lon << "," << end.lat;
+	return bboxs.str();
+}
+
+std::tuple<std::string, ll, ll> makeBbox(const ll &tc, int div)
+{
+	const ll start{floor01(tc.lat, div), floor01(tc.lon, div)};
+	const ll end{floor01(tc.lat + (1.0 / div), div), floor01(tc.lon + (1.0 / div), div)};
+	return {bboxToString(start, end), start, end};
+}
+
+bool extractFile(const std::string &path_name, const std::string &bbox,
+		const std::string &filename);
+
+std::string gridFile(double lat, double lon)
+{
+	static const auto folder = MapgenEarth::maps_holder->data_root;
+	static const auto timestamp = []() {
+		std::string ts = "latest";
+		g_settings->getNoEx("earth_movisda_timestamp", ts);
+		return ts;
+	}();
+	const auto grid_name = [](int lat_dec, int lon_dec, const std::string &ts) {
+		char buff[100];
+		std::snprintf(buff, sizeof(buff), "%c%02d%c%03d-%s.osm.pbf",
+				lat_dec >= 0 ? 'N' : 'S', abs(lat_dec), lon_dec > 0 ? 'W' : 'E',
+				abs(lon_dec), ts.c_str());
+		return std::string{buff};
+	};
+	const auto grid_download = [&](const std::string &filename) {
+		const auto path = folder + DIR_DELIM + filename;
+		if (!std::filesystem::exists(path)) {
+			const auto lock = std::lock_guard(MapgenEarth::maps_holder->osm_http_lock);
+			if (!std::filesystem::exists(path)) {
+				const auto url = "https://osm.download.movisda.io/grid/" + filename;
+				multi_http_to_file_cdn("movisda_grid", filename, {url});
+			}
+		}
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(path, error) ||
+				std::filesystem::file_size(path, error) == 0 || error)
+			return std::string{};
+		return path;
+	};
+
+	const int lat_dec = static_cast<int>(std::floor(lat));
+	const int lon_dec = static_cast<int>(std::floor(lon));
+	const auto one_degree = grid_name(lat_dec, lon_dec, timestamp);
+	if (const auto path = grid_download(one_degree); !path.empty())
+		return path;
+
+	// Some tiles are only published as much larger 10 degree extracts. Clip the
+	// requested 1 degree area out of that file and use it everywhere. Try both the
+	// south-west and the truncated tile corner, because mirrors name their 10
+	// degree files differently.
+	const std::array<std::pair<int, int>, 2> tiles{{
+			{static_cast<int>(std::floor(lat / 10.0)) * 10,
+					static_cast<int>(std::floor(lon / 10.0)) * 10},
+			{static_cast<int>(lat / 10.0) * 10, static_cast<int>(lon / 10.0) * 10},
+	}};
+	const auto bbox = std::get<0>(
+			makeBbox(ll{static_cast<double>(lat_dec), static_cast<double>(lon_dec)}, 1));
+	const auto extract = folder + DIR_DELIM + "extract.1." + bbox + ".osm.pbf";
+	if (std::filesystem::exists(extract))
+		return extract;
+	for (const auto &[lat10, lon10] : tiles) {
+		const auto ten_degree = grid_name(lat10, lon10, timestamp);
+		const auto source = grid_download(ten_degree);
+		if (source.empty())
+			continue;
+		if (!extractFile(source, bbox, extract))
+			continue;
+		actionstream << "OSM: using " << ten_degree << " for " << one_degree << "\n";
+		std::error_code error;
+		if (!std::filesystem::is_regular_file(extract, error) ||
+				std::filesystem::file_size(extract, error) == 0 || error)
+			return {};
+		return extract;
+	}
+	return {};
+}
+
+bool extractFile(const std::string &path_name, const std::string &bbox,
+		const std::string &filename)
+{
+	if (std::filesystem::exists(filename)) {
+		return true;
+	}
+	const auto lock = std::lock_guard(MapgenEarth::maps_holder->osm_extract_lock);
+	if (std::filesystem::exists(filename)) {
+		return true;
+	}
+
+	// Osmium opens the output without truncating an existing file. A previous
+	// interrupted extraction can leave this temporary file behind, which makes
+	// subsequent extractions fail (notably in Emscripten's persistent
+	// filesystem).
+	const auto temporary = filename + ".tmp";
+	std::error_code remove_error;
+	std::filesystem::remove(temporary, remove_error);
+	if (remove_error) {
+		return false;
+	}
+
+#if USE_OSMIUM_TOOL
+	{
+		verbosestream << "Extracting " << bbox << "\n";
+		CommandExtract extract{{}};
+		const std::vector<std::string> arguments{"--output-format", "pbf", "--strategy",
+				"smart", "--option", "types=any", "--option",
+				"complete-partial-relations=0", "--bbox", bbox, "--output", temporary,
+				path_name};
+		extract.setup(arguments);
+		extract.run();
+	}
+#else
+	{
+		std::stringstream cmd;
+		cmd << "osmium extract --output-format pbf --strategy smart --option types=any --option complete-partial-relations=0"
+			<< "--bbox " << bbox << " --output " << temporary << " " << path_name;
+		exec_to_string(cmd.str());
+	}
+#endif
+
+	if (!std::filesystem::exists(temporary)) {
+		return false;
+	}
+
+	std::error_code error_code;
+	std::filesystem::rename(temporary, filename, error_code);
+	return !error_code.value();
 }
 
 std::optional<double> earth_dimension_meters(const std::string &text)
