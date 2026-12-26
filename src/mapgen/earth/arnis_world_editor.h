@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include "arnis_projection_frame.h"
 #include "arnis-cpp/src/args.h"
 #include "arnis-cpp/src/bedrock_addon.h"
+#include "arnis-cpp/src/fm_drawn_columns.h"
 #include "arnis-cpp/src/water_probe.h"
 #include "arnis-cpp/src/fm_garden_land.h"
 #include "arnis-cpp/src/decals/registry.h"
@@ -45,6 +47,11 @@ namespace arnis::stations
 class SparseCells;
 class TrackBedIndex;
 class TunnelPinIndex;
+}
+
+namespace arnis::structures::playground
+{
+class Clutter;
 }
 
 namespace arnis
@@ -148,6 +155,16 @@ namespace world_editor
 {
 using RailHeightKey = std::tuple<std::uint64_t, int, int>;
 using RailHeightMap = std::map<RailHeightKey, int>;
+}
+
+namespace element_processing::pistes
+{
+class PisteIndex;
+enum class Ground : std::uint8_t;
+}
+
+namespace world_editor
+{
 
 // A “WorldEditor” that can set blocks in your map
 struct WorldEditor
@@ -160,6 +177,8 @@ struct WorldEditor
 	// Backend-neutral train routes and schedules, shared with tile workers for
 	// consumers that animate or otherwise interpret generated rail services.
 	std::shared_ptr<const trains::TrainRouteNetwork> train_network;
+	// Door/entrance nodes removed with landmark-replaced buildings; shared with tile workers.
+	std::shared_ptr<const std::unordered_set<std::uint64_t>> replaced_doors;
 	// Bedrock vehicle behavior/resource-pack descriptors. The host owns how to
 	// persist or interpret these files; the generator does not write an archive.
 	std::shared_ptr<const bedrock_addon::Addon> bedrock_vehicle_payload;
@@ -184,6 +203,9 @@ struct WorldEditor
 	std::shared_ptr<const CoordinateBitmap> water_areas;
 	std::shared_ptr<const GardenLand> garden_land;
 	std::shared_ptr<GroundMarks> ground_marks;
+	// Landmark-replaced buildings run through the classifier to retain coarse
+	// ground marks without writing their ordinary building blocks.
+	bool ground_marks_only{false};
 	std::shared_ptr<const CoordinateBitmap> carriageway;
 	std::shared_ptr<const CoordinateBitmap> sunk_streets;
 	std::shared_ptr<const CoordinateBitmap> wall_footprints;
@@ -205,14 +227,19 @@ struct WorldEditor
 	std::shared_ptr<const CoordinateBitmap> rail_bed;
 	std::shared_ptr<const element_processing::kerb_strips::KerbStrips> kerb_strips;
 	std::shared_ptr<const CoordinateBitmap> clear_corridors;
+	std::shared_ptr<const element_processing::pistes::PisteIndex> piste_index;
 	// OSM water and a margin kept clear by survey-derived trees.
 	std::shared_ptr<const CoordinateBitmap> tree_keep_clear;
+	// Columns occupied by landmark/building-entry drawings. Vegetation and other
+	// decorative passes keep these columns clear, including tile-worker halos.
+	std::shared_ptr<const fm::DrawnColumns> drawn_columns;
 	// Building relief is blocked from street clearance while a building is emitted.
 	bool relief_guard{false};
 	std::shared_ptr<const stations::SparseCells> station_tree_clearance;
 	std::shared_ptr<const stations::TrackBedIndex> station_track_beds;
 	std::shared_ptr<const stations::TunnelPinIndex> station_tunnel_pins;
 	std::shared_ptr<const fuel_stations::FuelIndex> fuel_index;
+	std::shared_ptr<const structures::playground::Clutter> playground_clutter;
 	void enable_rail_height_collection()
 	{
 		rail_heights = std::make_shared<RailHeightMap>();
@@ -225,6 +252,15 @@ struct WorldEditor
 	void set_walk_probe(std::shared_ptr<water_probe::WalkProbe> probe)
 	{
 		walk_probe = std::move(probe);
+	}
+	void set_replaced_doors(
+			std::shared_ptr<const std::unordered_set<std::uint64_t>> doors)
+	{
+		replaced_doors = std::move(doors);
+	}
+	bool door_replaced(std::uint64_t node_id) const
+	{
+		return replaced_doors && replaced_doors->contains(node_id);
 	}
 	/// Read planned samples from the completed voxel world while it remains resident.
 	void probe_resident();
@@ -282,6 +318,8 @@ struct WorldEditor
 		if (ground_marks)
 			ground_marks->set(kind, x, z);
 	}
+	void set_ground_marks_only(bool on) { ground_marks_only = on; }
+	bool is_ground_marks_only() const { return ground_marks_only; }
 	void init_ground_marks(const XZBBox &bbox)
 	{
 		ground_marks = std::make_shared<GroundMarks>(bbox);
@@ -339,6 +377,7 @@ struct WorldEditor
 	void mark_crossing(int x, int z);
 	bool near_crossing(int x, int z) const;
 	bool on_sunk_street(int x, int z) const;
+	bool lowers_streets() const { return static_cast<bool>(sunk_streets); }
 	void set_mapped_paths(std::shared_ptr<const CoordinateBitmap> mask)
 	{
 		mapped_paths = std::move(mask);
@@ -365,8 +404,16 @@ struct WorldEditor
 	{
 		clear_corridors = std::move(mask);
 	}
+	void set_pistes(std::shared_ptr<const element_processing::pistes::PisteIndex> index);
+	bool in_piste_aisle(int x, int z) const;
+	std::optional<element_processing::pistes::Ground> piste_ground(int x, int z) const;
 	void set_tree_keep_clear(std::shared_ptr<const CoordinateBitmap> mask);
 	bool tree_keep_clear_any(int x, int z, int radius = 0) const;
+	void set_drawn(std::shared_ptr<const fm::DrawnColumns> mask)
+	{
+		drawn_columns = std::move(mask);
+	}
+	bool in_drawn(int x, int z) const;
 	void set_station_tree_clearance(std::shared_ptr<const stations::SparseCells> mask)
 	{
 		station_tree_clearance = std::move(mask);
@@ -383,6 +430,11 @@ struct WorldEditor
 	void set_fuel_index(std::shared_ptr<const fuel_stations::FuelIndex> index)
 	{
 		fuel_index = std::move(index);
+	}
+	void set_playground_clutter(
+			std::shared_ptr<const structures::playground::Clutter> clutter)
+	{
+		playground_clutter = std::move(clutter);
 	}
 	bool in_clear_corridor(int x, int z) const;
 	void release_sealed_surface()
@@ -401,6 +453,7 @@ struct WorldEditor
 		garden_land.reset();
 		ground_marks.reset();
 		clear_corridors.reset();
+		piste_index.reset();
 		rail_bed.reset();
 		station_tree_clearance.reset();
 		station_track_beds.reset();
@@ -470,6 +523,55 @@ struct WorldEditor
 			return std::hash<std::uint64_t>{}(key);
 		}
 	};
+	// Sparse per-column bitmap for cells winter snow may pass through (for example,
+	// aerialway carriers). Heights are kept relative to the first marked cell.
+	struct SnowColumnBits
+	{
+		int min_y{};
+		std::vector<std::uint8_t> values;
+		void set(int y)
+		{
+			if (values.empty()) {
+				min_y = y;
+				values.push_back(1);
+			} else if (y < min_y) {
+				values.insert(values.begin(), static_cast<std::size_t>(min_y - y), 0);
+				min_y = y;
+			}
+			const auto offset = static_cast<std::size_t>(y - min_y);
+			if (offset >= values.size())
+				values.resize(offset + 1, 0);
+			values[offset] = 1;
+		}
+		bool get(int y) const
+		{
+			return !values.empty() && y >= min_y &&
+				   static_cast<std::size_t>(y - min_y) < values.size() &&
+				   values[static_cast<std::size_t>(y - min_y)] != 0;
+		}
+		void merge(const SnowColumnBits &other)
+		{
+			for (std::size_t i = 0; i < other.values.size(); ++i)
+				if (other.values[i])
+					set(other.min_y + static_cast<int>(i));
+		}
+	};
+	using SnowTransparentColumns =
+			std::unordered_map<std::pair<int, int>, SnowColumnBits, XZCellHash>;
+	SnowTransparentColumns transparent_to_snow;
+	void mark_transparent_to_snow(int x, int y, int z)
+	{
+		if (owns(x, z))
+			transparent_to_snow[{x, z}].set(y);
+	}
+	bool transparent_to_snow_at(int x, int y, int z) const
+	{
+		const auto it = transparent_to_snow.find({x, z});
+		return it != transparent_to_snow.end() && it->second.get(y);
+	}
+	void merge_transparent_to_snow(SnowTransparentColumns &&columns);
+	void release_transparent_to_snow(int region_x, int region_z);
+	void release_transparent_to_snow();
 	MapgenEarth *mg{};
 	// Optional sparse backend for standalone/library callers and unit tests that
 	// exercise generation without a host MapgenEarth/VoxelManipulator.
@@ -611,6 +713,10 @@ struct WorldEditor
 	// Claim each deterministic regional-tree trunk slot once per tile editor, as
 	// in Rust, so several ground cells snapping to one schematic do not stamp it twice.
 	std::unordered_set<std::pair<int, int>, XZCellHash> claimed_tree_slots;
+	// Door thresholds reserve their approach so schematic and procedural tree
+	// placement cannot close off an entrance later in the same generation pass.
+	std::unordered_set<std::pair<int, int>, XZCellHash> door_ways;
+	std::unordered_set<std::pair<int, int>, XZCellHash> stepped_doors;
 	// Sparse, tile-local road elevations. Keep these separate from the terrain
 	// sample cache so tile results can transfer only their own road surfaces.
 	using RoadSurfaceOverrides = std::unordered_map<std::pair<int, int>, int, XZCellHash>;
@@ -945,6 +1051,28 @@ struct WorldEditor
 	void register_barrier(int x, int z) { barrier_columns.emplace(x, z); }
 	bool is_barrier(int x, int z) const { return barrier_columns.contains({x, z}); }
 	bool claim_tree_slot(int x, int z) { return claimed_tree_slots.emplace(x, z).second; }
+	void keep_door_way(int x, int z) { door_ways.emplace(x, z); }
+	bool in_door_way(int x, int z) const { return door_ways.contains({x, z}); }
+	void step_door_in(int x, int z) { stepped_doors.emplace(x, z); }
+	bool door_stepped_in(int x, int z) const { return stepped_doors.contains({x, z}); }
+	void keep_door_way_around(int x, int z)
+	{
+		for (int d = 1; d <= 2; ++d) {
+			keep_door_way(x + d, z);
+			keep_door_way(x - d, z);
+			keep_door_way(x, z + d);
+			keep_door_way(x, z - d);
+		}
+		for (const auto &[dx, dz] :
+				std::array<std::pair<int, int>, 4>{{{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}})
+			keep_door_way(x + dx, z + dz);
+	}
+	void keep_door_approach(int x, int z, int nx, int nz, int tx, int tz, int leaves = 0)
+	{
+		for (int t = -1; t <= std::max(0, leaves); ++t)
+			for (int d = 1; d <= 2; ++d)
+				keep_door_way(x + nx * d + tx * t, z + nz * d + tz * t);
+	}
 	bool signage_enabled() const { return map_decals && bool(decal_registry); }
 	bool place_sign_node(Block sign, int x, int y, int z, std::int8_t param2,
 			const std::string &text = {});
@@ -958,6 +1086,8 @@ struct WorldEditor
 	static std::tuple<int, int, int, int> panel_axes(std::int8_t facing);
 	bool place_decal_panel(int x, int y, int z, std::int8_t facing,
 			const decals::DecalKey &key, bool glow = false, bool require_hosts = false);
+	bool decal_panel_fits(
+			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key) const;
 	bool place_decal(
 			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key);
 	static std::pair<int, int> panel_left_anchor(

@@ -1,4 +1,5 @@
 #include "arnis_world_editor.h"
+#include "arnis-cpp/src/element_processing/fm_pistes.h"
 #include "voxelibre_placement.h"
 #include "map.h"
 #include "emerge.h"
@@ -35,6 +36,11 @@ bool WorldEditor::under_mapped_crown(int x, int z) const
 	return mapped_trunks && mapped_trunks->under_crown(x, z);
 }
 
+bool WorldEditor::in_drawn(int x, int z) const
+{
+	return drawn_columns && drawn_columns->contains(x, z);
+}
+
 bool WorldEditor::on_mapped_path(int x, int z) const
 {
 	return mapped_paths && mapped_paths->contains(x, z);
@@ -43,6 +49,32 @@ bool WorldEditor::on_mapped_path(int x, int z) const
 bool WorldEditor::on_wall_footprint(int x, int z) const
 {
 	return wall_footprints && wall_footprints->contains(x, z);
+}
+
+void WorldEditor::merge_transparent_to_snow(SnowTransparentColumns &&columns)
+{
+	for (auto &[xz, heights] : columns)
+		transparent_to_snow[xz].merge(heights);
+}
+
+void WorldEditor::release_transparent_to_snow(int region_x, int region_z)
+{
+	for (auto it = transparent_to_snow.begin(); it != transparent_to_snow.end();) {
+		const auto &[x, z] = it->first;
+		const auto region_floor = [](int coordinate) {
+			const auto wide = static_cast<std::int64_t>(coordinate);
+			return wide >= 0 ? wide / 512 : -((-wide + 511) / 512);
+		};
+		if (region_floor(x) == region_x && region_floor(z) == region_z)
+			it = transparent_to_snow.erase(it);
+		else
+			++it;
+	}
+}
+
+void WorldEditor::release_transparent_to_snow()
+{
+	SnowTransparentColumns{}.swap(transparent_to_snow);
 }
 
 bool WorldEditor::on_sunk_street(int x, int z) const
@@ -146,7 +178,25 @@ bool WorldEditor::ground_kept(int x, int z, const std::function<bool(int, int)> 
 bool WorldEditor::in_clear_corridor(int x, int z) const
 {
 	return (clear_corridors && clear_corridors->contains(x, z)) ||
-		   (station_tree_clearance && station_tree_clearance->contains(x, z));
+		   (station_tree_clearance && station_tree_clearance->contains(x, z)) ||
+		   in_piste_aisle(x, z);
+}
+
+void WorldEditor::set_pistes(
+		std::shared_ptr<const element_processing::pistes::PisteIndex> index)
+{
+	piste_index = index && !index->empty() ? std::move(index) : nullptr;
+}
+
+bool WorldEditor::in_piste_aisle(int x, int z) const
+{
+	return piste_index && piste_index->in_aisle(x, z);
+}
+
+std::optional<element_processing::pistes::Ground> WorldEditor::piste_ground(
+		int x, int z) const
+{
+	return piste_index ? piste_index->ground(x, z) : std::nullopt;
 }
 
 void WorldEditor::set_tree_keep_clear(std::shared_ptr<const CoordinateBitmap> mask)
@@ -388,6 +438,7 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.traffic_signal_index = traffic_signal_index;
 	worker.car_network = car_network;
 	worker.train_network = train_network;
+	worker.replaced_doors = replaced_doors;
 	// fm: Keep the same rail plan across generation workers.
 	worker.native_rail_network = native_rail_network;
 	// ===
@@ -412,13 +463,16 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.rail_bed = rail_bed;
 	worker.kerb_strips = kerb_strips;
 	worker.clear_corridors = clear_corridors;
+	worker.piste_index = piste_index;
 	worker.tree_keep_clear = tree_keep_clear;
+	worker.drawn_columns = drawn_columns;
 	worker.relief_guard = relief_guard;
 	worker.station_tree_clearance = station_tree_clearance;
 	worker.station_track_beds = station_track_beds;
 	worker.station_surface_levels = station_surface_levels;
 	worker.station_tunnel_pins = station_tunnel_pins;
 	worker.fuel_index = fuel_index;
+	worker.playground_clutter = playground_clutter;
 	worker.mg = mg;
 	worker.projection_frame = projection_frame;
 	worker.ground = ground;
@@ -512,6 +566,12 @@ bool WorldEditor::merge_tile_worker(WorldEditor &&worker, int min_x, int min_z, 
 		}
 	}
 	worker.deferred_tile_overlays.clear();
+	for (auto &[xz, heights] : worker.transparent_to_snow) {
+		const auto &[x, z] = xz;
+		if (x >= min_x && x <= max_x && z >= min_z && z <= max_z && worker.owns(x, z))
+			transparent_to_snow[xz].merge(heights);
+	}
+	worker.release_transparent_to_snow();
 
 	for (auto &[cell, y] : worker.road_surface_overrides) {
 		const auto &[x, z] = cell;
@@ -1062,7 +1122,7 @@ bool WorldEditor::place_decal_panel(int x, int y, int z, std::int8_t facing,
 			const int hx = x + rx * col, hy = y + (facing <= 1 ? 0 : down_y * row),
 					  hz = z + rz * col + (facing <= 1 ? floor_z * row : 0);
 			const auto [fx, fy, fz] = decal_frame_cell(hx, hy, hz, facing);
-			if (!owns(fx, fz) || fy - get_ground_level(fx, fz) < 1 ||
+			if (!in_bounds(fx, fz) || fy - get_ground_level(fx, fz) < 1 ||
 					cell_has_frame(fx, fy, fz) || !cell_open_at(fx, fy, fz) ||
 					(require_hosts && cell_open_at(hx, hy, hz)))
 				return false;
@@ -1073,6 +1133,27 @@ bool WorldEditor::place_decal_panel(int x, int y, int z, std::int8_t facing,
 					  hz = z + rz * col + (facing <= 1 ? floor_z * row : 0);
 			if (!place_map_decal_ex(
 						hx, hy, hz, facing, entry->tile_id(col, row), 0, glow, false))
+				return false;
+		}
+	return true;
+}
+bool WorldEditor::decal_panel_fits(
+		int x, int y, int z, std::int8_t facing, const decals::DecalKey &key) const
+{
+	if (!signage_enabled())
+		return false;
+	const auto entry = decal_registry->get(key);
+	if (!entry)
+		return false;
+	const auto [rx, rz, down_y, floor_z] = panel_axes(facing);
+	for (int row = 0; row < int(entry->rows); ++row)
+		for (int col = 0; col < int(entry->cols); ++col) {
+			const int hx = x + rx * col;
+			const int hy = y + (facing <= 1 ? 0 : down_y * row);
+			const int hz = z + rz * col + (facing <= 1 ? floor_z * row : 0);
+			const auto [fx, fy, fz] = decal_frame_cell(hx, hy, hz, facing);
+			if (!in_bounds(fx, fz) || fy - get_ground_level(fx, fz) < 1 ||
+					cell_has_frame(fx, fy, fz) || !cell_open_at(fx, fy, fz))
 				return false;
 		}
 	return true;
