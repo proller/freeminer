@@ -1424,22 +1424,19 @@ std::string gridFile(double lat, double lon)
 		g_settings->getNoEx("earth_movisda_timestamp", ts);
 		return ts;
 	}();
-	const auto grid_name = [](int lat_dec, int lon_dec, const std::string &ts) {
+	const auto lock = std::lock_guard(MapgenEarth::maps_holder->osm_http_lock);
+	const auto grid_name = [](int lat_dec, int lon_dec, const std::string &ts,
+								   bool ten_degree) {
 		char buff[100];
-		std::snprintf(buff, sizeof(buff), "%c%02d%c%03d-%s.osm.pbf",
-				lat_dec >= 0 ? 'N' : 'S', abs(lat_dec), lon_dec > 0 ? 'W' : 'E',
-				abs(lon_dec), ts.c_str());
+		std::snprintf(buff, sizeof(buff), "%c%02d%c%03d%s-%s.osm.pbf",
+				lat_dec >= 0 ? 'N' : 'S', abs(lat_dec), lon_dec <= 0 ? 'W' : 'E',
+				abs(lon_dec), ten_degree ? "-10" : "", ts.c_str());
 		return std::string{buff};
 	};
 	const auto grid_download = [&](const std::string &filename) {
 		const auto path = folder + DIR_DELIM + filename;
-		if (!std::filesystem::exists(path)) {
-			const auto lock = std::lock_guard(MapgenEarth::maps_holder->osm_http_lock);
-			if (!std::filesystem::exists(path)) {
-				const auto url = "https://osm.download.movisda.io/grid/" + filename;
-				multi_http_to_file_cdn("movisda_grid", filename, {url});
-			}
-		}
+		const auto url = "https://osm.download.movisda.io/grid/" + filename;
+		multi_http_to_file_cdn("movisda_grid", filename, {url}, path);
 		std::error_code error;
 		if (!std::filesystem::is_regular_file(path, error) ||
 				std::filesystem::file_size(path, error) == 0 || error)
@@ -1449,39 +1446,27 @@ std::string gridFile(double lat, double lon)
 
 	const int lat_dec = static_cast<int>(std::floor(lat));
 	const int lon_dec = static_cast<int>(std::floor(lon));
-	const auto one_degree = grid_name(lat_dec, lon_dec, timestamp);
+	const auto one_degree = grid_name(lat_dec, lon_dec, timestamp, false);
 	if (const auto path = grid_download(one_degree); !path.empty())
 		return path;
 
 	// Some tiles are only published as much larger 10 degree extracts. Clip the
-	// requested 1 degree area out of that file and use it everywhere. Try both the
-	// south-west and the truncated tile corner, because mirrors name their 10
-	// degree files differently.
-	const std::array<std::pair<int, int>, 2> tiles{{
-			{static_cast<int>(std::floor(lat / 10.0)) * 10,
-					static_cast<int>(std::floor(lon / 10.0)) * 10},
-			{static_cast<int>(lat / 10.0) * 10, static_cast<int>(lon / 10.0) * 10},
-	}};
+	// requested 1 degree area out of the containing south-west tile.
+	const int lat10 = static_cast<int>(std::floor(lat / 10.0)) * 10;
+	const int lon10 = static_cast<int>(std::floor(lon / 10.0)) * 10;
 	const auto bbox = std::get<0>(
 			makeBbox(ll{static_cast<double>(lat_dec), static_cast<double>(lon_dec)}, 1));
-	const auto extract = folder + DIR_DELIM + "extract.1." + bbox + ".osm.pbf";
-	if (std::filesystem::exists(extract))
-		return extract;
-	for (const auto &[lat10, lon10] : tiles) {
-		const auto ten_degree = grid_name(lat10, lon10, timestamp);
-		const auto source = grid_download(ten_degree);
-		if (source.empty())
-			continue;
-		if (!extractFile(source, bbox, extract))
-			continue;
-		actionstream << "OSM: using " << ten_degree << " for " << one_degree << "\n";
-		std::error_code error;
-		if (!std::filesystem::is_regular_file(extract, error) ||
-				std::filesystem::file_size(extract, error) == 0 || error)
-			return {};
-		return extract;
-	}
-	return {};
+	const auto extract = folder + DIR_DELIM + one_degree;
+	const auto ten_degree = grid_name(lat10, lon10, timestamp, true);
+	const auto source = grid_download(ten_degree);
+	if (source.empty() || !extractFile(source, bbox, extract))
+		return {};
+	std::error_code error;
+	if (!std::filesystem::is_regular_file(extract, error) ||
+			std::filesystem::file_size(extract, error) == 0 || error)
+		return {};
+	actionstream << "OSM: using " << ten_degree << " for " << one_degree << "\n";
+	return extract;
 }
 
 bool extractFile(const std::string &path_name, const std::string &bbox,
