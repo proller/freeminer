@@ -59,6 +59,7 @@ android {
 def localeFolder = layout.buildDirectory.dir("locale").get().asFile
 def projRoot = rootDir.parent
 def gameToCopy = "default"
+def modToCopy = "freeminer"
 def unsupportedLanguages = file("${projRoot}/src/unsupported_language_list.txt").readLines()
 def localeTasks = []
 
@@ -109,6 +110,9 @@ tasks.register("prepareAssets") {
 		}
 		copy {
 			from "${projRoot}/games/${gameToCopy}" into "${assetsFolder}/games/${gameToCopy}"
+		}
+		copy {
+			from "${projRoot}/mods/${modToCopy}" into "${assetsFolder}/mods/${modToCopy}"
 		}
 		copy {
 			from "${projRoot}/textures/base/pack" into "${assetsFolder}/textures/base/pack"
