@@ -413,6 +413,12 @@ double GroundFrame::anchor_lat(const geographic::LLBBox &bbox) const
 	return (bounds.min().lat() + bounds.max().lat()) * 0.5;
 }
 
+double GroundFrame::anchor_lon(const geographic::LLBBox &bbox) const
+{
+	const auto &bounds = anchor.value_or(bbox);
+	return (bounds.min().lng() + bounds.max().lng()) * 0.5;
+}
+
 std::pair<int, int> GroundFrame::origin_for(const geographic::LLBBox &bbox) const
 {
 	if (!mercator)
@@ -739,8 +745,11 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 				processed.height = processed.heights.size();
 				processed.world_width = final_width;
 				processed.world_height = final_height;
-				if (cover)
+				if (cover) {
+					ground.water_rim = water_depth::WaterRim::from_padded(
+							cover->grid, pad, final_width, final_height);
 					cover->crop(pad, pad, final_width, final_height);
+				}
 			}
 			elevation_lowest_y = processed.lowest_y();
 			if (processed.extended_ceiling) {
@@ -748,7 +757,8 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 				extend_world_bounds_for(
 						args, processed.raised_for, processed.ground_level);
 			}
-			ground.set_elevation_data(processed, frame.anchor_lat(bbox));
+			ground.set_elevation_data(
+					processed, frame.anchor_lat(bbox), frame.anchor_lon(bbox));
 			elevation_ready = true;
 		} catch (const std::exception &e) {
 			std::cerr << "Failed to fetch elevation data: " << e.what()
@@ -779,8 +789,11 @@ Ground generate_ground_data(const Args &args_, const geographic::LLBBox &bbox,
 		ground.set_world_dims(final_width, final_height);
 		if (cover && frame.mercator)
 			cover->remap_rows_to_mercator(fetch_bbox.max().lat(), fetch_bbox.min().lat());
-		if (cover && pad)
+		if (cover && pad) {
+			ground.water_rim = water_depth::WaterRim::from_padded(
+					cover->grid, pad, final_width, final_height);
 			cover->crop(pad, pad, final_width, final_height);
+		}
 	}
 	if (!args.terrain_enabled() && auto_height_for(args)) {
 		if (no_terrain_overflow) {
@@ -1369,23 +1382,37 @@ void Ground::apply_measured_canopy()
 	std::cout << "Measured trees: " << trees << " canopy blocks from the laser scans\n";
 }
 
-double Ground::snow_line_meters(double latitude_degrees)
+double Ground::snow_line_meters(double latitude_degrees, double longitude_degrees)
 {
 	const auto latitude = std::min(90.0, std::abs(latitude_degrees));
+	double by_latitude = 0.0;
 	if (latitude <= 25.0)
-		return 4500.0 + (5700.0 - 4500.0) * latitude / 25.0;
-	if (latitude <= 46.0)
-		return 5700.0 + (3000.0 - 5700.0) * (latitude - 25.0) / (46.0 - 25.0);
-	return std::max(0.0, 3000.0 * (1.0 - (latitude - 46.0) / (90.0 - 46.0)));
+		by_latitude = 4500.0 + (5700.0 - 4500.0) * latitude / 25.0;
+	else if (latitude <= 46.0)
+		by_latitude = 5700.0 + (3000.0 - 5700.0) * (latitude - 25.0) / (46.0 - 25.0);
+	else
+		by_latitude = std::max(0.0, 3000.0 * (1.0 - (latitude - 46.0) / (90.0 - 46.0)));
+	const auto climate_line =
+			climate::climatic_snow_line_m(latitude_degrees, longitude_degrees);
+	if (!climate_line)
+		return by_latitude;
+	const double weight = std::clamp((latitude - 20.0) / 10.0, 0.0, 1.0);
+	return by_latitude +
+		   weight * (std::clamp(*climate_line, 0.0, by_latitude) - by_latitude);
 }
 
-void Ground::set_snow_line_for_latitude(double latitude_degrees)
+void Ground::set_snow_line_for_latitude(double latitude_degrees, double longitude_degrees)
 {
 	if (!is_earth()) {
 		snow_threshold_y_ = std::numeric_limits<int>::max();
+		alpine_band_m_ = 1000.0;
 		return;
 	}
-	const auto snowline = snow_line_meters(latitude_degrees);
+	const auto snowline = snow_line_meters(latitude_degrees, longitude_degrees);
+	if (const auto tree_line = climate::tree_line_m(latitude_degrees, longitude_degrees))
+		alpine_band_m_ = std::clamp(snowline - *tree_line, 500.0, 1000.0);
+	else
+		alpine_band_m_ = 1000.0;
 	if (elevation_blocks_per_meter <= 0.0) {
 		snow_threshold_y_ = elevation_min_height_m >= snowline
 									? std::numeric_limits<int>::min()
@@ -1452,8 +1479,8 @@ void Ground::set_elevation_data(const std::vector<std::vector<double>> &heights,
 	elevation_enabled = !elevation_grid.empty();
 }
 
-void Ground::set_elevation_data(
-		const elevation::ProcessedElevationData &data, double latitude_for_snow_line)
+void Ground::set_elevation_data(const elevation::ProcessedElevationData &data,
+		double latitude_for_snow_line, double longitude_for_snow_line)
 {
 	// Initial provider installation is separate from the Rust rotation setter:
 	// this path is allowed to create elevation state on a fresh Ground.
@@ -1467,7 +1494,7 @@ void Ground::set_elevation_data(
 		top = ElevationSoftTop{data.soft_top->knee_m, data.soft_top->width_blocks};
 	set_elevation_metadata(data.min_height_m, data.blocks_per_meter, snow_threshold_y_,
 			data.ground_level, data.slope_correction, top);
-	set_snow_line_for_latitude(latitude_for_snow_line);
+	set_snow_line_for_latitude(latitude_for_snow_line, longitude_for_snow_line);
 }
 
 void Ground::clear_elevation_data()

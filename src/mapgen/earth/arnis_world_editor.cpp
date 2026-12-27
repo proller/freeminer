@@ -119,6 +119,40 @@ bool WorldEditor::near_crossing(int x, int z) const
 	return false;
 }
 
+void WorldEditor::register_sett_row(int x, int z)
+{
+	if (!sett_rows || !sett_rows_mutex)
+		return;
+	std::lock_guard<std::mutex> lock(*sett_rows_mutex);
+	sett_rows->emplace(x, z);
+}
+
+bool WorldEditor::on_sett_street(int x, int z) const
+{
+	if (on_carriageway(x, z))
+		return true;
+	if (!sett_rows || !sett_rows_mutex)
+		return false;
+	std::lock_guard<std::mutex> lock(*sett_rows_mutex);
+	return sett_rows->contains({x, z});
+}
+
+void WorldEditor::register_pedestrian(int x, int z)
+{
+	if (!pedestrian_streets || !pedestrian_streets_mutex)
+		return;
+	std::lock_guard<std::mutex> lock(*pedestrian_streets_mutex);
+	pedestrian_streets->emplace(x, z);
+}
+
+bool WorldEditor::on_pedestrian_street(int x, int z) const
+{
+	if (!pedestrian_streets || !pedestrian_streets_mutex)
+		return false;
+	std::lock_guard<std::mutex> lock(*pedestrian_streets_mutex);
+	return pedestrian_streets->contains({x, z});
+}
+
 bool WorldEditor::green_at(int x, int z) const
 {
 	if (!ground)
@@ -458,6 +492,10 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.drives_by_sunk = drives_by_sunk;
 	worker.walk_crossings = walk_crossings;
 	worker.walk_crossings_mutex = walk_crossings_mutex;
+	worker.sett_rows = sett_rows;
+	worker.sett_rows_mutex = sett_rows_mutex;
+	worker.pedestrian_streets = pedestrian_streets;
+	worker.pedestrian_streets_mutex = pedestrian_streets_mutex;
 	worker.mapped_paths = mapped_paths;
 	worker.narrow_to_paths = narrow_to_paths;
 	worker.rail_bed = rail_bed;
@@ -1158,6 +1196,67 @@ bool WorldEditor::decal_panel_fits(
 		}
 	return true;
 }
+
+std::array<std::int8_t, 2> WorldEditor::folded_facings(std::pair<int, int> right)
+{
+	const auto along_x = facing_for_normal(-right.second, 0);
+	const auto along_z = facing_for_normal(0, right.first);
+	return right.first * right.second < 0 ? std::array{along_z, along_x}
+										  : std::array{along_x, along_z};
+}
+
+bool WorldEditor::folded_panel_fits(std::tuple<int, int, int> top_left,
+		std::pair<int, int> right, const decals::DecalKey &key) const
+{
+	if (!signage_enabled())
+		return false;
+	const auto entry = decal_registry->get(key);
+	if (!entry)
+		return false;
+	const auto [bx, abs_y, bz] = top_left;
+	const auto facings = folded_facings(right);
+	for (int row = 0; row < static_cast<int>(entry->rows); ++row)
+		for (int col = 0; col < static_cast<int>(entry->cols); ++col) {
+			const int k = col / 2;
+			const auto facing = facings[static_cast<std::size_t>(col % 2)];
+			const int hx = bx + right.first * k;
+			const int hy = abs_y - row;
+			const int hz = bz + right.second * k;
+			const auto [fx, fy, fz] = decal_frame_cell(hx, hy, hz, facing);
+			if (!owns(hx, hz) || !in_bounds(fx, fz) || !owns(fx, fz) ||
+					fy - get_ground_level(fx, fz) < 1 || cell_has_frame(fx, fy, fz) ||
+					!cell_open_at(fx, fy, fz))
+				return false;
+		}
+	return true;
+}
+
+bool WorldEditor::place_folded_panel(std::tuple<int, int, int> top_left,
+		std::pair<int, int> right, const decals::DecalKey &key)
+{
+	if (!signage_enabled() || !folded_panel_fits(top_left, right, key))
+		return false;
+	const auto entry = decal_registry->get(key);
+	if (!entry)
+		return false;
+	const auto [bx, abs_y, bz] = top_left;
+	const auto facings = folded_facings(right);
+	for (int row = 0; row < static_cast<int>(entry->rows); ++row)
+		for (int col = 0; col < static_cast<int>(entry->cols); ++col) {
+			const int k = col / 2;
+			const auto facing = facings[static_cast<std::size_t>(col % 2)];
+			const int hx = bx + right.first * k;
+			const int hy = abs_y - row;
+			const int hz = bz + right.second * k;
+			if (!place_map_decal_ex(hx, hy, hz, facing,
+						entry->tile_id(static_cast<std::uint32_t>(col),
+								static_cast<std::uint32_t>(row)),
+						0, false, false))
+				return false;
+		}
+	return true;
+}
+
 bool WorldEditor::place_decal(
 		int x, int y, int z, std::int8_t facing, const decals::DecalKey &key)
 {

@@ -37,6 +37,11 @@ namespace overture
 struct OvertureData;
 }
 
+namespace water_depth
+{
+class WaterRim;
+}
+
 namespace osm_parser
 {
 struct RawOsmDocument;
@@ -61,6 +66,7 @@ struct Ground
 	// Coordinates are Ground-local, like the Rust-compatible elevation grid.
 	std::function<int(const XZPoint &)> host_elevation;
 	std::optional<land_cover::LandCoverData> land_cover;
+	std::shared_ptr<const water_depth::WaterRim> water_rim;
 	std::size_t land_cover_world_width = 0;
 	std::size_t land_cover_world_height = 0;
 	// Rust Ground keeps the flat-mode coordinate frame independently from the
@@ -84,6 +90,7 @@ struct Ground
 	std::size_t elevation_world_width = 0, elevation_world_height = 0;
 	bool elevation_enabled = false;
 	int snow_threshold_y_ = std::numeric_limits<int>::max();
+	double alpine_band_m_ = 1000.0;
 	// Absolute block coordinate of the first ground-grid cell; keeps natural
 	// land-cover lattice noise stable across adjacent One World areas.
 	std::pair<int, int> origin{0, 0};
@@ -219,8 +226,11 @@ struct Ground
 	// Rust ground.rs snow-line model.  It is expressed in terrain metres, then
 	// inverted through the actual elevation affine so a sunk terrain base or an
 	// extended build ceiling cannot shift every alpine surface.
-	static double snow_line_meters(double latitude_degrees);
-	void set_snow_line_for_latitude(double latitude_degrees);
+	static double snow_line_meters(
+			double latitude_degrees, double longitude_degrees = 0.0);
+	void set_snow_line_for_latitude(
+			double latitude_degrees, double longitude_degrees = 0.0);
+	double alpine_band_meters() const { return alpine_band_m_; }
 	void set_elevation_metadata(double min_height_m, double blocks_per_meter, int snow_y,
 			int ground_level, double slope_correction,
 			std::optional<ElevationSoftTop> soft_top = std::nullopt);
@@ -231,8 +241,8 @@ struct Ground
 	void set_elevation_data(const std::vector<std::vector<double>> &heights,
 			std::size_t width, std::size_t height, std::size_t world_width,
 			std::size_t world_height);
-	void set_elevation_data(
-			const elevation::ProcessedElevationData &data, double latitude_for_snow_line);
+	void set_elevation_data(const elevation::ProcessedElevationData &data,
+			double latitude_for_snow_line, double longitude_for_snow_line = 0.0);
 	std::optional<elevation::ElevationAffine> elevation_affine() const
 	{
 		// Rust returns None unless sampled ElevationData exists as well as
@@ -368,6 +378,7 @@ struct GroundFrame
 			const geographic::LLBBox &, std::size_t world_width,
 			std::size_t world_height) const;
 	double anchor_lat(const geographic::LLBBox &) const;
+	double anchor_lon(const geographic::LLBBox &) const;
 	std::shared_ptr<const ecoregion::EcoMap> ecoregions(const geographic::LLBBox &,
 			std::size_t world_width, std::size_t world_height) const;
 };

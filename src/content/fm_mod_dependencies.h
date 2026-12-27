@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mods.h"
+#include "subgames.h"
 #include "filesys.h"
 #include "settings.h"
 #include "log.h"
@@ -13,8 +14,7 @@
 
 // Find installed dependencies without changing world.mt.
 inline std::vector<ModSpec> fm_select_dependency_mods(
-		const std::vector<ModSpec> &selected,
-		const std::unordered_map<std::string, std::string> &mod_paths,
+		const std::vector<ModSpec> &selected, const SubgameSpec &game,
 		const std::string &settings_path)
 {
 	Settings conf;
@@ -38,7 +38,7 @@ inline std::vector<ModSpec> fm_select_dependency_mods(
 			available[mod.name].push_back(std::move(mod));
 		}
 	};
-	for (const auto &path : mod_paths)
+	for (const auto &path : game.addon_mods_paths)
 		scan(path.second, path.first, 0);
 
 	std::unordered_set<std::string> selected_names;
@@ -49,41 +49,55 @@ inline std::vector<ModSpec> fm_select_dependency_mods(
 	}
 
 	std::vector<ModSpec> result;
+	auto select = [&](const std::string &name) {
+		if (name.empty() || selected_names.count(name))
+			return;
+		auto it = available.find(name);
+		if (it == available.end())
+			return;
+		const std::string key = "load_mod_" + name;
+		std::string requested = conf.exists(key) ? conf.get(key) : "";
+		// Dependencies must also be enabled in worlds with old disabled entries.
+		if (requested == "false" || requested == "nil")
+			requested.clear();
+		const ModSpec *candidate = nullptr;
+		const ModSpec *bundled = nullptr;
+		bool ambiguous = false;
+		for (const auto &option : it->second) {
+			if (!requested.empty() && !is_yes(requested) &&
+					requested != option.virtual_path)
+				continue;
+			if (candidate)
+				ambiguous = true;
+			candidate = &option;
+			// Prefer the standard Freeminer modpack over local copies.
+			if (option.virtual_path.rfind("mods/freeminer/", 0) == 0 ||
+					(!bundled && option.virtual_path.rfind("share/freeminer/", 0) == 0))
+				bundled = &option;
+		}
+		if (bundled)
+			candidate = bundled;
+		else if (ambiguous) {
+			warningstream << "Multiple installed candidates for dependency \"" << name
+						  << "\"; select one in the world configuration." << std::endl;
+			return;
+		}
+		if (!candidate)
+			return;
+		selected_names.insert(name);
+		result.push_back(*candidate);
+		pending.push_back(candidate);
+	};
+
+	// A game's first and last mods are required even without a dependency declaration.
+	select(game.first_mod);
+	select(game.last_mod);
 	while (!pending.empty()) {
 		const ModSpec &mod = *pending.back();
 		pending.pop_back();
 		for (const auto *dependencies : {&mod.depends, &mod.optdepends}) {
-			for (const auto &name : *dependencies) {
-				if (selected_names.count(name))
-					continue;
-				auto it = available.find(name);
-				if (it == available.end())
-					continue;
-				const std::string key = "load_mod_" + name;
-				std::string requested = conf.exists(key) ? conf.get(key) : "";
-				if (requested == "false" || requested == "nil")
-					continue;
-				const ModSpec *candidate = nullptr;
-				for (const auto &option : it->second) {
-					if (!requested.empty() && !is_yes(requested) &&
-							requested != option.virtual_path)
-						continue;
-					if (candidate) {
-						candidate = nullptr;
-						warningstream << "Multiple installed candidates for dependency \""
-									  << name
-									  << "\"; select one in the world configuration."
-									  << std::endl;
-						break;
-					}
-					candidate = &option;
-				}
-				if (!candidate)
-					continue;
-				selected_names.insert(name);
-				result.push_back(*candidate);
-				pending.push_back(candidate);
-			}
+			for (const auto &name : *dependencies)
+				select(name);
 		}
 	}
 	return result;
