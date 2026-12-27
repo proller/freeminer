@@ -29,7 +29,7 @@ ServerModManager::ServerModManager(const std::string &worldpath, SubgameSpec gam
 	configuration.addModsFromConfig(worldmt, gamespec.addon_mods_paths);
 	// fm: include installed dependencies before sorting
 	configuration.addMods(fm_select_dependency_mods(configuration.getUnsatisfiedMods(),
-			gamespec.addon_mods_paths, worldmt));
+			gamespec, worldmt));
 	// ===
 	configuration.checkConflictsAndDeps();
 }

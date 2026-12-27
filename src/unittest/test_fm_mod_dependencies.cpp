@@ -13,6 +13,7 @@ public:
 	{
 		TEST(testSelection);
 		TEST(testOptionalSelection);
+		TEST(testGameBoundaryMods);
 	}
 
 	void testSelection()
@@ -36,20 +37,21 @@ public:
 		{
 			std::ofstream(world) << "gameid = test\n";
 		}
-		std::unordered_map<std::string, std::string> paths = {{"mods", mods}};
+		SubgameSpec gamespec;
+		gamespec.addon_mods_paths = {{"mods", mods}};
 		ModSpec game;
 		game.name = "game";
 		game.depends.insert("sponge");
 		game.optdepends.insert("optional");
 		const std::vector<ModSpec> selected = {game};
-		auto found = fm_select_dependency_mods(selected, paths, world);
+		auto found = fm_select_dependency_mods(selected, gamespec, world);
 		UASSERTEQ(size_t, found.size(), 2);
 		UASSERTEQ(std::string, found[0].name, "sponge");
 		UASSERTEQ(std::string, found[1].name, "other");
 		{
 			std::ofstream(world) << "load_mod_sponge = false\n";
 		}
-		UASSERT(fm_select_dependency_mods(selected, paths, world).empty());
+		UASSERTEQ(size_t, fm_select_dependency_mods(selected, gamespec, world).size(), 2);
 		fs::CreateAllDirs(mods + DIR_DELIM "duplicate");
 		std::ofstream(mods + DIR_DELIM "duplicate" DIR_DELIM "init.lua");
 		{
@@ -59,11 +61,11 @@ public:
 		{
 			std::ofstream(world) << "gameid = test\n";
 		}
-		UASSERT(fm_select_dependency_mods(selected, paths, world).empty());
+		UASSERT(fm_select_dependency_mods(selected, gamespec, world).empty());
 		{
 			std::ofstream(world) << "load_mod_sponge = mods/sponge\n";
 		}
-		UASSERTEQ(size_t, fm_select_dependency_mods(selected, paths, world).size(), 2);
+		UASSERTEQ(size_t, fm_select_dependency_mods(selected, gamespec, world).size(), 2);
 	}
 
 	void testOptionalSelection()
@@ -87,19 +89,20 @@ public:
 		{
 			std::ofstream(world) << "gameid = test\n";
 		}
-		std::unordered_map<std::string, std::string> paths = {{"mods", mods}};
+		SubgameSpec gamespec;
+		gamespec.addon_mods_paths = {{"mods", mods}};
 		ModSpec game;
 		game.name = "game";
 		game.optdepends.insert("optional");
 		const std::vector<ModSpec> selected = {game};
-		auto found = fm_select_dependency_mods(selected, paths, world);
+		auto found = fm_select_dependency_mods(selected, gamespec, world);
 		UASSERTEQ(size_t, found.size(), 2);
 		UASSERTEQ(std::string, found[0].name, "optional");
 		UASSERTEQ(std::string, found[1].name, "child");
 		{
 			std::ofstream(world) << "load_mod_optional = false\n";
 		}
-		UASSERT(fm_select_dependency_mods(selected, paths, world).empty());
+		UASSERTEQ(size_t, fm_select_dependency_mods(selected, gamespec, world).size(), 2);
 		fs::CreateAllDirs(mods + DIR_DELIM "duplicate");
 		std::ofstream(mods + DIR_DELIM "duplicate" DIR_DELIM "init.lua");
 		{
@@ -109,7 +112,41 @@ public:
 		{
 			std::ofstream(world) << "gameid = test\n";
 		}
-		UASSERT(fm_select_dependency_mods(selected, paths, world).empty());
+		UASSERT(fm_select_dependency_mods(selected, gamespec, world).empty());
+	}
+	void testGameBoundaryMods()
+	{
+		const std::string root = getTestTempDirectory() + DIR_DELIM "fm_game_deps";
+		fs::RecursiveDelete(root);
+		const std::string mods = root + DIR_DELIM "mods";
+		const std::string world = root + DIR_DELIM "world.mt";
+		for (const auto &name : {"mob_edges", "freeminer", "child"}) {
+			const auto path = mods + DIR_DELIM "freeminer" + DIR_DELIM + name;
+			fs::CreateAllDirs(path);
+			std::ofstream(path + DIR_DELIM "init.lua");
+			std::ofstream(path + DIR_DELIM "mod.conf") << "name = " << name << "\n";
+		}
+		std::ofstream(mods + DIR_DELIM "freeminer" DIR_DELIM "modpack.txt");
+		std::ofstream(
+				mods + DIR_DELIM "freeminer" DIR_DELIM "freeminer" DIR_DELIM "mod.conf")
+				<< "name = freeminer\noptional_depends = child\n";
+		fs::CreateAllDirs(mods + DIR_DELIM "duplicate");
+		std::ofstream(mods + DIR_DELIM "duplicate" DIR_DELIM "init.lua");
+		std::ofstream(mods + DIR_DELIM "duplicate" DIR_DELIM "mod.conf")
+				<< "name = freeminer\n";
+		SubgameSpec game;
+		game.first_mod = "mob_edges";
+		game.last_mod = "freeminer";
+		game.addon_mods_paths = {{"mods", mods}};
+		for (const auto &config : {"gameid = test\n",
+					 "load_mod_freeminer = false\nload_mod_child = nil\nload_mod_mob_edges = false\n"}) {
+			std::ofstream(world) << config;
+			auto found = fm_select_dependency_mods({}, game, world);
+			UASSERTEQ(size_t, found.size(), 3);
+			UASSERTEQ(std::string, found[0].name, "mob_edges");
+			UASSERTEQ(std::string, found[1].virtual_path, "mods/freeminer/freeminer");
+			UASSERTEQ(std::string, found[2].name, "child");
+		}
 	}
 };
 

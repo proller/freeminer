@@ -556,7 +556,7 @@ int ModApiMainMenu::l_check_mod_configuration(lua_State *L)
 	modmgr.addMods(modSpecs);
 	// fm: match the server's automatically selected dependencies
 	modmgr.addMods(fm_select_dependency_mods(modmgr.getUnsatisfiedMods(),
-			gamespec.addon_mods_paths, worldpath + DIR_DELIM + "world.mt"));
+			gamespec, worldpath + DIR_DELIM + "world.mt"));
 	// ===
 	try {
 		modmgr.checkConflictsAndDeps();
