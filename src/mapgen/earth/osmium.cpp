@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -79,6 +80,7 @@
 #include "arnis-cpp/src/projection/projection_spec.h"
 #include "arnis-cpp/src/water_detail.h"
 #include "arnis-cpp/src/models_3d/wikidata/prescan.h"
+#include "arnis-cpp/src/models_3d/wikidata/wikidata_index.h"
 #include "arnis-cpp/src/models_3d/three_dmr/prescan.h"
 #include "arnis-cpp/src/unicode_text.h"
 
@@ -295,10 +297,207 @@ struct ModelFootprint
 	}
 };
 
+void write_whole_line(arnis::tags_t &tags, const std::vector<arnis::ProcessedNode> &nodes)
+{
+	if (nodes.empty())
+		return;
+	std::string value;
+	for (const auto &node : nodes) {
+		if (!value.empty())
+			value.push_back(' ');
+		value += std::to_string(node.x) + "," + std::to_string(node.z);
+	}
+	tags.insert_or_assign("arnis:whole_line", std::move(value));
+}
+
 bool needs_model_footprint(const arnis::tags_t &tags)
 {
 	return tags.contains("building") || tags.contains("building:part") ||
 		   tags.contains("3dmr") || tags.contains("wikidata");
+}
+
+std::optional<std::string> model_outline_text(
+		std::vector<std::vector<arnis::ProcessedNode>> rings)
+{
+	if (rings.empty())
+		return std::nullopt;
+	arnis::merge_way_segments(rings);
+	std::vector<std::string> encoded;
+	encoded.reserve(rings.size());
+	for (auto &ring : rings) {
+		if (ring.size() < 4)
+			return std::nullopt;
+		const auto &first = ring.front();
+		const auto &last = ring.back();
+		if (first.id != last.id &&
+				(std::abs(first.x - last.x) > 1 || std::abs(first.z - last.z) > 1))
+			return std::nullopt;
+		std::string line;
+		for (const auto &node : ring) {
+			if (!line.empty())
+				line.push_back(' ');
+			line += std::to_string(node.x) + "," + std::to_string(node.z);
+		}
+		encoded.push_back(std::move(line));
+	}
+	std::string joined;
+	for (const auto &ring : encoded) {
+		if (!joined.empty())
+			joined.push_back(';');
+		joined += ring;
+	}
+	return joined;
+}
+
+std::optional<std::pair<std::string, std::string>> model_outline_tag(
+		std::vector<std::vector<arnis::ProcessedNode>> outers,
+		std::vector<std::vector<arnis::ProcessedNode>> inners)
+{
+	auto outer = model_outline_text(std::move(outers));
+	if (!outer)
+		return std::nullopt;
+	std::string value = std::move(*outer);
+	if (auto inner = model_outline_text(std::move(inners)))
+		value += "|" + *inner;
+	return std::pair{std::string("arnis:model_outline"), std::move(value)};
+}
+
+std::optional<std::pair<std::string, std::string>> model_outline_tag(
+		const arnis::ProcessedWay &way)
+{
+	return model_outline_tag({way.nodes}, {});
+}
+
+std::optional<std::pair<std::string, std::string>> model_outline_tag(
+		const arnis::ProcessedRelation &relation)
+{
+	std::vector<std::vector<arnis::ProcessedNode>> outers, inners;
+	for (const auto &member : relation.members) {
+		if (!member.way)
+			continue;
+		if (member.role == arnis::ProcessedMemberRole::Outer)
+			outers.push_back(member.way->nodes);
+		else if (member.role == arnis::ProcessedMemberRole::Inner)
+			inners.push_back(member.way->nodes);
+	}
+	return model_outline_tag(std::move(outers), std::move(inners));
+}
+
+bool model_may_replace(const arnis::tags_t &tags)
+{
+	if (tags.contains("3dmr"))
+		return true;
+	const auto found = tags.find("wikidata");
+	if (found == tags.end())
+		return false;
+	const std::string_view raw(found->second);
+	const auto [first, last] = arnis::unicode_text::trim_whitespace(raw);
+	return first < last && arnis::models_3d::lookup_wikidata(std::string(
+								   raw.substr(first, last - first))) != nullptr;
+}
+
+void add_model_part_owners(std::vector<arnis::ProcessedElement> &elements,
+		const arnis::PreparedBuildingData &building_data)
+{
+	constexpr std::uint64_t relation_seed_bit = std::uint64_t{1} << 63;
+	using ElementKey = std::pair<std::string, std::uint64_t>;
+	std::unordered_map<std::uint64_t, std::unordered_set<std::string>> owners_by_group;
+	std::unordered_map<ElementKey, std::unordered_set<std::string>,
+			arnis::PairHashStringUint>
+			owners_by_outline;
+	std::unordered_map<std::uint64_t, arnis::tags_t *> way_tags, relation_tags;
+	auto owner_key = [](std::string_view kind, std::uint64_t id) {
+		return std::string(kind) + "/" + std::to_string(id);
+	};
+	auto add_owner = [&](const ElementKey &key, std::uint64_t group) {
+		const auto owner = owner_key(key.first, key.second);
+		owners_by_group[arnis::osm_parser::group_key(group)].insert(owner);
+		owners_by_outline[key].insert(owner);
+	};
+	auto is_outer_role = [](std::string role) {
+		const auto first = role.find_first_not_of(" \t\r\n");
+		if (first == std::string::npos)
+			return false;
+		role = role.substr(first, role.find_last_not_of(" \t\r\n") - first + 1);
+		std::transform(role.begin(), role.end(), role.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return role == "outer" || role == "outline";
+	};
+	for (auto &element : elements) {
+		if (element.is_way()) {
+			auto &way = element.as_way();
+			way_tags.emplace(way.id, &way.tags);
+			if (model_may_replace(way.tags))
+				add_owner({"way", way.id}, way.id);
+		} else if (element.is_relation()) {
+			auto &relation = element.as_relation();
+			relation_tags.emplace(relation.id, &relation.tags);
+			if (!model_may_replace(relation.tags))
+				continue;
+			const auto key = owner_key("relation", relation.id);
+			const auto group = relation_seed_bit | relation.id;
+			owners_by_group[arnis::osm_parser::group_key(group)].insert(key);
+			owners_by_outline[{"relation", relation.id}].insert(key);
+			if (!relation.source_members.empty()) {
+				for (const auto &member : relation.source_members) {
+					if (is_outer_role(member.role))
+						owners_by_outline[{member.type, member.id}].insert(key);
+				}
+			} else {
+				for (const auto &member : relation.members)
+					if (member.role == arnis::ProcessedMemberRole::Outer && member.way)
+						owners_by_outline[{"way", member.way->id}].insert(key);
+			}
+		}
+	}
+	// A type=building relation groups model owners on its outer/outline members
+	// with the relation's parts, even when the owner is a nested relation.
+	for (const auto &element : elements) {
+		if (!element.is_relation())
+			continue;
+		const auto &relation = element.as_relation();
+		if (relation.tags.get("type") != "building")
+			continue;
+		auto &group = owners_by_group[arnis::osm_parser::group_key(
+				relation_seed_bit | relation.id)];
+		if (!relation.source_members.empty()) {
+			for (const auto &member : relation.source_members) {
+				if (!is_outer_role(member.role))
+					continue;
+				if (const auto it = owners_by_outline.find({member.type, member.id});
+						it != owners_by_outline.end())
+					group.insert(it->second.begin(), it->second.end());
+			}
+		} else {
+			for (const auto &member : relation.members) {
+				if (member.role != arnis::ProcessedMemberRole::Outer || !member.way)
+					continue;
+				if (const auto it = owners_by_outline.find({"way", member.way->id});
+						it != owners_by_outline.end())
+					group.insert(it->second.begin(), it->second.end());
+			}
+		}
+	}
+	auto write_parts = [&](std::string_view kind, const auto &parts) {
+		for (const auto &[id, seed] : parts) {
+			const auto found = owners_by_group.find(arnis::osm_parser::group_key(seed));
+			if (found == owners_by_group.end() || found->second.empty())
+				continue;
+			std::vector<std::string> owners(found->second.begin(), found->second.end());
+			std::sort(owners.begin(), owners.end());
+			std::string value;
+			for (const auto &owner : owners) {
+				if (!value.empty())
+					value.push_back(' ');
+				value += owner;
+			}
+			const auto &tags_by_id = kind == "way" ? way_tags : relation_tags;
+			if (const auto target = tags_by_id.find(id); target != tags_by_id.end())
+				target->second->insert_or_assign("arnis:model_part_of", std::move(value));
+		}
+	};
+	write_parts("way", building_data.part_groups);
+	write_parts("relation", building_data.relation_part_groups);
 }
 // ===
 
@@ -308,6 +507,7 @@ class MyHandler : public osmium::handler::Handler
 {
 public:
 	MapgenEarth *mg{};
+	double scale{1.0};
 	std::vector<arnis::ProcessedElement> elements;
 	std::unordered_set<std::uint64_t> seen_way_ids;
 	std::unordered_set<std::uint64_t> seen_relation_ids;
@@ -329,6 +529,61 @@ public:
 		std::vector<Way> ways;
 	};
 	std::vector<PendingRelation> pending_relations;
+
+	static void type_building_by_use(
+			arnis::tags_t &tags, double area_blocks, double scale)
+	{
+		if (tags.get("building") != "yes" || tags.contains("building:part"))
+			return;
+		static constexpr std::array uses{
+				std::tuple{"tourism", "hotel", "hotel", 150.0},
+				std::tuple{"tourism", "hostel", "hotel", 150.0},
+				std::tuple{"amenity", "school", "school", 150.0},
+				std::tuple{"amenity", "kindergarten", "kindergarten", 80.0},
+				std::tuple{"amenity", "college", "college", 200.0},
+				std::tuple{"amenity", "university", "university", 200.0},
+				std::tuple{"amenity", "hospital", "hospital", 400.0},
+				std::tuple{"shop", "supermarket", "retail", 500.0},
+				std::tuple{"shop", "wholesale", "retail", 500.0},
+				std::tuple{"shop", "doityourself", "retail", 500.0},
+				std::tuple{"shop", "trade", "retail", 500.0},
+				std::tuple{"shop", "mall", "commercial", 600.0},
+				std::tuple{"shop", "department_store", "commercial", 600.0},
+				std::tuple{"leisure", "sports_hall", "sports_hall", 300.0},
+				std::tuple{"leisure", "sports_centre", "sports_hall", 300.0},
+				std::tuple{"leisure", "ice_rink", "sports_hall", 300.0},
+				std::tuple{"building:use", "industrial", "industrial", 100.0},
+				std::tuple{"building:use", "hotel", "hotel", 150.0},
+				std::tuple{"building:use", "education", "school", 150.0},
+				std::tuple{"industrial", "factory", "industrial", 100.0},
+				std::tuple{"industrial", "warehouse", "industrial", 100.0},
+				std::tuple{"man_made", "works", "industrial", 100.0},
+				std::tuple{"power", "substation", "service", 0.0},
+		};
+		const double blocks_per_m2 = std::max(scale * scale, 1e-6);
+		const double area_m2 = area_blocks / blocks_per_m2;
+		for (const auto &[key, value, kind, least_m2] : uses) {
+			if (tags.get(key) == value && area_m2 >= least_m2) {
+				tags.insert_or_assign("building", kind);
+				tags.insert_or_assign("arnis:kind_from_use", "yes");
+				return;
+			}
+		}
+	}
+
+	static double ring_area_blocks(const std::vector<arnis::ProcessedNode> &nodes)
+	{
+		if (nodes.size() < 3)
+			return 0.0;
+		long double twice_area = 0.0;
+		for (std::size_t i = 0; i < nodes.size(); ++i) {
+			const auto &a = nodes[i];
+			const auto &b = nodes[(i + 1) % nodes.size()];
+			twice_area += static_cast<long double>(a.x) * b.z -
+						  static_cast<long double>(b.x) * a.z;
+		}
+		return static_cast<double>(std::abs(twice_area) * 0.5L);
+	}
 
 	void node(const osmium::Node &node)
 	{
@@ -415,6 +670,8 @@ public:
 			processed_node.id = node_id;
 			processed_way.nodes.emplace_back(std::move(processed_node));
 		}
+		type_building_by_use(
+				processed_way.tags, ring_area_blocks(processed_way.nodes), scale);
 		ways_missing_nodes += way_missing_nodes;
 		// Resolved ways already retain the same node IDs in `nodes`; keep a
 		// separate topology list only for ways where unresolved refs were dropped.
@@ -437,7 +694,10 @@ public:
 			for (const auto &node : processed_way.nodes)
 				footprint.add(node);
 			footprint.write(processed_way.tags);
+			if (const auto outline = model_outline_tag(processed_way))
+				processed_way.tags.insert_or_assign(outline->first, outline->second);
 		}
+		write_whole_line(processed_way.tags, processed_way.nodes);
 		// ===
 		arnis::fortifications::mark_grounds_area(
 				processed_way.tags, {processed_way.nodes}, {});
@@ -461,6 +721,47 @@ public:
 		for (const auto &tag : relation.tags())
 			processed.tags.emplace(tag.key(), tag.value());
 		arnis::osm_parser::filter_tags(processed.tags);
+		std::vector<const arnis::ProcessedWay *> outer_ways;
+		for (const auto &member : relation.members()) {
+			if (member.type() != osmium::item_type::way)
+				continue;
+			std::string role(member.role());
+			const auto first = role.find_first_not_of(" \t\r\n");
+			const auto last = role.find_last_not_of(" \t\r\n");
+			role = first == std::string::npos ? std::string{}
+											  : role.substr(first, last - first + 1);
+			std::transform(role.begin(), role.end(), role.begin(),
+					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (role == "inner")
+				continue;
+			const auto found = way_indices.find(static_cast<std::uint64_t>(member.ref()));
+			if (found != way_indices.end())
+				outer_ways.push_back(&elements[found->second].as_way());
+		}
+		const bool all_outers_closed = std::all_of(outer_ways.begin(), outer_ways.end(),
+				[](const auto *way) { return closed_ring(*way); });
+		double relation_area_blocks = 0.0;
+		if (all_outers_closed) {
+			for (const auto *way : outer_ways)
+				relation_area_blocks += ring_area_blocks(way->nodes);
+		} else if (!outer_ways.empty()) {
+			int min_x = std::numeric_limits<int>::max();
+			int min_z = std::numeric_limits<int>::max();
+			int max_x = std::numeric_limits<int>::min();
+			int max_z = std::numeric_limits<int>::min();
+			for (const auto *way : outer_ways)
+				for (const auto &node : way->nodes) {
+					min_x = std::min(min_x, node.x);
+					min_z = std::min(min_z, node.z);
+					max_x = std::max(max_x, node.x);
+					max_z = std::max(max_z, node.z);
+				}
+			if (min_x != std::numeric_limits<int>::max())
+				relation_area_blocks =
+						static_cast<double>(static_cast<std::int64_t>(max_x) - min_x) *
+						(static_cast<std::int64_t>(max_z) - min_z) * 0.5;
+		}
+		type_building_by_use(processed.tags, relation_area_blocks, scale);
 		const auto type = processed.tags.get("type");
 		// fm: A piste route carries the tags used to render its otherwise untagged
 		// member ways. Rust applies these before processing the ways; libosmium
@@ -477,13 +778,13 @@ public:
 					value != processed.tags.end())
 				inherited.emplace_back("piste:name", value->second);
 			else if (const auto value = processed.tags.find("name");
-					value != processed.tags.end())
+					 value != processed.tags.end())
 				inherited.emplace_back("piste:name", value->second);
 			if (const auto value = processed.tags.find("piste:ref");
 					value != processed.tags.end())
 				inherited.emplace_back("piste:ref", value->second);
 			else if (const auto value = processed.tags.find("ref");
-					value != processed.tags.end())
+					 value != processed.tags.end())
 				inherited.emplace_back("piste:ref", value->second);
 			const bool has_type = std::any_of(inherited.begin(), inherited.end(),
 					[](const auto &tag) { return tag.first == "piste:type"; });
@@ -813,6 +1114,17 @@ public:
 					for (const auto &node : member.way->nodes)
 						footprint.add(node);
 				footprint.write(pending.relation.tags);
+				if (const auto outline = model_outline_tag(pending.relation))
+					pending.relation.tags.insert_or_assign(
+							outline->first, outline->second);
+			}
+			{
+				std::vector<arnis::ProcessedNode> whole_line;
+				for (const auto &member : pending.relation.members)
+					if (member.way)
+						whole_line.insert(whole_line.end(), member.way->nodes.begin(),
+								member.way->nodes.end());
+				write_whole_line(pending.relation.tags, whole_line);
 			}
 			// ===
 			// fm: Rust removes only redundant standalone closed area ways. Do not
@@ -2088,6 +2400,7 @@ public:
 				}
 				MyHandler handler;
 				handler.mg = mg;
+				handler.scale = args.scale;
 				osmium::apply(reader, node_cache, handler,
 						mp_manager.handler(
 								[&handler](const osmium::memory::Buffer &area_buffer) {
@@ -2166,6 +2479,7 @@ public:
 				// before survey or Overture heights are applied. Keep the ceiling tag
 				// in the shared parsed elements so every generation chunk sees it.
 				auto building_data = arnis::prepare_building_data(cached.elements);
+				add_model_part_owners(cached.elements, building_data);
 				arnis::lower_outlines_under_parts(cached.elements, building_data);
 				cached.prepared_buildings = std::make_unique<arnis::PreparedBuildingData>(
 						std::move(building_data));
