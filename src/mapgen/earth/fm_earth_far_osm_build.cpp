@@ -247,8 +247,11 @@ public:
 					osmium::builder::attr::_nodes(refs));
 		}
 
-		for (const auto &item : buffer)
-			(*m_writer)(item);
+		if (buffer.committed() > m_writer->buffer_size())
+			(*m_writer)(std::move(buffer));
+		else
+			for (const auto &item : buffer)
+				(*m_writer)(item);
 
 		m_features += 1;
 		m_points += count;
@@ -630,8 +633,11 @@ public:
 private:
 	void write(osmium::memory::Buffer &buffer)
 	{
-		for (const auto &item : buffer)
-			m_writer(item);
+		if (buffer.committed() > m_writer.buffer_size())
+			m_writer(std::move(buffer));
+		else
+			for (const auto &item : buffer)
+				m_writer(item);
 	}
 
 	osmium::io::Writer &m_writer;
