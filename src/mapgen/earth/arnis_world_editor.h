@@ -219,6 +219,14 @@ struct WorldEditor
 	std::shared_ptr<std::set<std::pair<int, int>>> walk_crossings =
 			std::make_shared<std::set<std::pair<int, int>>>();
 	std::shared_ptr<std::mutex> walk_crossings_mutex = std::make_shared<std::mutex>();
+	// Sett-like paving is only a street surface when laid in a carriageway or
+	// explicitly registered parking row; share marks across tile workers.
+	std::shared_ptr<std::set<std::pair<int, int>>> sett_rows =
+			std::make_shared<std::set<std::pair<int, int>>>();
+	std::shared_ptr<std::mutex> sett_rows_mutex = std::make_shared<std::mutex>();
+	std::shared_ptr<std::set<std::pair<int, int>>> pedestrian_streets =
+			std::make_shared<std::set<std::pair<int, int>>>();
+	std::shared_ptr<std::mutex> pedestrian_streets_mutex = std::make_shared<std::mutex>();
 	std::shared_ptr<const CoordinateBitmap> mapped_paths;
 	// Keep mapped sidewalks separate from a road only when each tile can see the
 	// complete sidewalk run; One World pieces must keep a seam-stable width.
@@ -376,6 +384,10 @@ struct WorldEditor
 	bool drives_by_sunk_at(int x, int z) const;
 	void mark_crossing(int x, int z);
 	bool near_crossing(int x, int z) const;
+	void register_sett_row(int x, int z);
+	bool on_sett_street(int x, int z) const;
+	void register_pedestrian(int x, int z);
+	bool on_pedestrian_street(int x, int z) const;
 	bool on_sunk_street(int x, int z) const;
 	bool lowers_streets() const { return static_cast<bool>(sunk_streets); }
 	void set_mapped_paths(std::shared_ptr<const CoordinateBitmap> mask)
@@ -448,6 +460,10 @@ struct WorldEditor
 		drives_by_sunk.reset();
 		walk_crossings.reset();
 		walk_crossings_mutex.reset();
+		sett_rows.reset();
+		sett_rows_mutex.reset();
+		pedestrian_streets.reset();
+		pedestrian_streets_mutex.reset();
 		water_areas.reset();
 		mapped_paths.reset();
 		garden_land.reset();
@@ -1088,6 +1104,11 @@ struct WorldEditor
 			const decals::DecalKey &key, bool glow = false, bool require_hosts = false);
 	bool decal_panel_fits(
 			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key) const;
+	static std::array<std::int8_t, 2> folded_facings(std::pair<int, int> right);
+	bool folded_panel_fits(std::tuple<int, int, int> top_left, std::pair<int, int> right,
+			const decals::DecalKey &key) const;
+	bool place_folded_panel(std::tuple<int, int, int> top_left, std::pair<int, int> right,
+			const decals::DecalKey &key);
 	bool place_decal(
 			int x, int y, int z, std::int8_t facing, const decals::DecalKey &key);
 	static std::pair<int, int> panel_left_anchor(
