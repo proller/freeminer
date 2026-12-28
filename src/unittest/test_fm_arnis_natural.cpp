@@ -2,6 +2,7 @@
 
 #include "mapgen/earth/arnis-cpp/src/block_definitions.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/bridges.h"
+#include "mapgen/earth/arnis-cpp/src/element_processing/sport_pitches.h"
 #include "mapgen/earth/arnis-cpp/src/floodfill_cache.h"
 #include "mapgen/earth/arnis_world_editor.h"
 
@@ -47,7 +48,41 @@ class TestFmArnisNatural : public TestBase
 public:
 	TestFmArnisNatural() { TestManager::registerTestModule(this); }
 	const char *getName() override { return "TestFmArnisNatural"; }
-	void runTests(IGameDef *) override { TEST(testNaturalTreeWaySkipsNaturalDecoration); }
+	void runTests(IGameDef *) override
+	{
+		TEST(testNaturalTreeWaySkipsNaturalDecoration);
+		TEST(testPitchDefaultSurface);
+		TEST(testTurfBoundsAndWorkerIsolation);
+	}
+
+	void testTurfBoundsAndWorkerIsolation()
+	{
+		arnis::WorldEditor editor;
+		editor.enable_standalone_storage();
+		editor.set_generation_bounds(0, 0, 20, 20);
+		editor.register_turf(5, 6);
+		editor.register_turf(21, 6);
+		UASSERT(editor.is_turf(5, 6));
+		UASSERT(!editor.is_turf(21, 6));
+		auto worker = editor.make_tile_worker();
+		UASSERT(!worker.is_turf(5, 6));
+	}
+
+	void testPitchDefaultSurface()
+	{
+		using namespace arnis;
+		const auto surface = [](const char *sports) {
+			tags_t tags;
+			tags.emplace("sport", sports);
+			return sport_pitches::default_surface(tags);
+		};
+		UASSERT(surface("soccer") == block_definitions::GRASS_BLOCK);
+		UASSERT(surface("soccer; rugby") == block_definitions::GRASS_BLOCK);
+		UASSERT(!surface("tennis"));
+		UASSERT(!surface("soccer;basketball"));
+		UASSERT(surface("soccer;beachvolleyball") == block_definitions::SAND);
+		UASSERT(!sport_pitches::default_surface(tags_t{}));
+	}
 
 	void testNaturalTreeWaySkipsNaturalDecoration()
 	{

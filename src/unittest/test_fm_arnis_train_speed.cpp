@@ -6,6 +6,7 @@
 #include "mapgen/earth/arnis-cpp/src/fm_xz_bbox_shape.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/trains.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/train_bodies.h"
+#include "mapgen/earth/arnis-cpp/src/element_processing/plane_bodies.h"
 #include "mapgen/earth/arnis-cpp/src/vehicle_models.h"
 
 #include <algorithm>
@@ -31,9 +32,21 @@ public:
 		TEST(testLargestScaleStepStaysWithinPackRange);
 		TEST(testBedrockDataMatchesScheduledRoutesAndRailHeights);
 		TEST(testBedrockMovingVehiclesPassValidation);
+		TEST(testBedrockAircraftPilotData);
 		TEST(testMoonDefaultsPreserveBodyGravity);
 		TEST(testTrainRoutesSplitAtGapsBetweenSelectedAreas);
 		TEST(testSpectatorBoxesFollowTheirOwnCarriage);
+		TEST(testMissingVehicleModelIsOptional);
+	}
+
+	void testMissingVehicleModelIsOptional()
+	{
+		using namespace arnis::vehicle_models;
+		const std::string missing = "__arnis_nonexistent_vehicle_model__";
+		UASSERT(model(missing).id.empty());
+		const std::vector<Look> looks{Look::plain(missing, "std", "minecraft:stone")};
+		UASSERT(atlas_px(looks) == 0);
+		UASSERT(java_pack(looks).empty());
 	}
 
 	void testSpectatorBoxesFollowTheirOwnCarriage()
@@ -106,6 +119,17 @@ public:
 		args.bedrock = false;
 		args.luanti = true;
 		UASSERT(args.validation_error().has_value());
+	}
+
+	void testBedrockAircraftPilotData()
+	{
+		const auto [ride, frame] = arnis::bedrock_addon::pilot(
+				arnis::element_processing::plane_bodies::Airframe::Light, 1.0);
+		UASSERT(std::abs(frame["takeoff"].get<double>() - 16.0) < 1e-9);
+		UASSERT(std::abs(frame["top"].get<double>() - 32.0) < 1e-9);
+		UASSERT(frame["fixedGear"].get<bool>());
+		UASSERT(std::abs(ride.height - 2.36) < 1e-6);
+		UASSERT(ride.camera_radius.has_value());
 	}
 
 	void testMoonDefaultsPreserveBodyGravity()
