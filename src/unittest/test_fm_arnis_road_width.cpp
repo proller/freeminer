@@ -23,6 +23,31 @@ public:
 		TEST(testParkingAndWidthTagsMatchRust);
 		TEST(testCycleLanesAndSidewalksMatchRust);
 		TEST(testParsingAndScaleMatchRust);
+		TEST(testPedestrianPavingMatchesRust);
+	}
+
+	void testPedestrianPavingMatchesRust()
+	{
+		using namespace arnis;
+		const auto check = [](std::span<const Block> palette, const Block &expected) {
+			return palette.size() == 1 && palette.front() == expected;
+		};
+		UASSERT(check(highways::square_paving("sett"), block_definitions::STONE_BRICKS));
+		UASSERT(check(highways::square_paving("paving_stones"),
+				block_definitions::SMOOTH_STONE));
+		UASSERT(check(highways::square_paving("asphalt"), block_definitions::ANDESITE));
+		UASSERT(check(
+				highways::surface_palette_view("pedestrian",
+						make_tags({{"highway", "pedestrian"}, {"surface", "sett"}})),
+				block_definitions::COBBLED_DEEPSLATE));
+		UASSERT(check(highways::surface_palette_view("pedestrian",
+							  make_tags({{"highway", "pedestrian"}, {"area", "yes"},
+									  {"surface", "sett"}})),
+				block_definitions::STONE_BRICKS));
+		UASSERT(check(
+				highways::surface_palette_view("pedestrian",
+						make_tags({{"highway", "pedestrian"}, {"surface", "unknown"}})),
+				block_definitions::SMOOTH_STONE));
 	}
 
 	using Tags = std::initializer_list<std::pair<const char *, const char *>>;

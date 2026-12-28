@@ -48,6 +48,7 @@ public:
 		TEST(testOutlineCutMatchesRustEdgeCases);
 		TEST(testOutlineCutSaturatesRemoteCoordinates);
 		TEST(testRotatingWorldAlsoRotatesOutline);
+		TEST(testRotatingBenchBearingMatchesRust);
 		TEST(testWorldEditorRejectsWritesOutsideOutline);
 		TEST(testTransparentPreviewPixelsStayClearOnLocalMaps);
 	}
@@ -512,6 +513,27 @@ public:
 		arnis::map_transformation::rotate::rotate_world(90.0, elements, bbox);
 		UASSERT(bbox.contains({50, 5}));
 		UASSERT(!bbox.contains({50, 95}));
+	}
+
+	void testRotatingBenchBearingMatchesRust()
+	{
+		using arnis::map_transformation::rotate::compass_bearing_degrees;
+		UASSERT(!compass_bearing_degrees("0x1p2"));
+		UASSERT(!compass_bearing_degrees("inf"));
+		UASSERT(compass_bearing_degrees(" +180 ") == 180.0);
+		arnis::ProcessedNode bench{};
+		bench.tags.emplace("amenity", "bench");
+		bench.tags.emplace("direction", "NNE");
+		arnis::ProcessedNode other{};
+		other.tags.emplace("amenity", "waste_basket");
+		other.tags.emplace("direction", "NNE");
+		std::vector<arnis::ProcessedElement> elements{bench, other};
+		auto bbox = arnis::cartesian::XZBBox::rect_from_min_max(0, 0, 100, 100);
+		arnis::map_transformation::rotate::rotate_world(90.0, elements, bbox);
+		UASSERT(std::get<arnis::ProcessedNode>(elements[0]).tags.get("direction") ==
+				"113");
+		UASSERT(std::get<arnis::ProcessedNode>(elements[1]).tags.get("direction") ==
+				"NNE");
 	}
 
 	void testWorldEditorRejectsWritesOutsideOutline()

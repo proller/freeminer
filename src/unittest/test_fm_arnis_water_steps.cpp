@@ -216,7 +216,9 @@ public:
 	{
 		const std::vector<std::vector<std::uint8_t>> grid(
 				32, std::vector<std::uint8_t>(32, arnis::land_cover::LC_WATER));
-		UASSERT(arnis::water_depth::estimate_max_carve_depth(grid, 32, 32) == 6);
+		// Rust caps a fully connected open-water body at MAX_WATER_DEPTH.
+		UASSERT(arnis::water_depth::estimate_max_carve_depth(grid, 32, 32) ==
+				arnis::water_depth::MAX_WATER_DEPTH);
 	}
 
 	void testBoreCrossingsReserveConfiguredCarveDepth()

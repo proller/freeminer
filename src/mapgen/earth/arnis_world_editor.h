@@ -723,6 +723,8 @@ struct WorldEditor
 	// Track hedge cells so later area cleanup (for example sports-pitch clearing)
 	// does not erase a living boundary that was emitted by the barrier pass.
 	std::unordered_set<std::pair<int, int>, XZCellHash> hedge_columns;
+	// Grass pitches laid earlier in this editor must survive surrounding paving.
+	std::unordered_set<std::pair<int, int>, XZCellHash> turf_columns;
 	// Track mapped walls, railings and fences so terrain decoration can avoid
 	// planting through their footprints after tile results are merged.
 	std::unordered_set<std::pair<int, int>, XZCellHash> barrier_columns;
@@ -732,6 +734,9 @@ struct WorldEditor
 	// Door thresholds reserve their approach so schematic and procedural tree
 	// placement cannot close off an entrance later in the same generation pass.
 	std::unordered_set<std::pair<int, int>, XZCellHash> door_ways;
+	// An outline entrance node is rendered by its building facade pass. Keep
+	// its coordinate so the later standalone-door pass cannot stamp another door.
+	std::unordered_set<std::pair<int, int>, XZCellHash> building_doors;
 	std::unordered_set<std::pair<int, int>, XZCellHash> stepped_doors;
 	// Sparse, tile-local road elevations. Keep these separate from the terrain
 	// sample cache so tile results can transfer only their own road surfaces.
@@ -1033,6 +1038,12 @@ struct WorldEditor
 		return x >= min_x && x <= max_x && z >= min_z && z <= max_z;
 	}
 	bool owns(int x, int z) const;
+	void register_turf(int x, int z)
+	{
+		if (in_bounds(x, z))
+			turf_columns.emplace(x, z);
+	}
+	bool is_turf(int x, int z) const { return turf_columns.contains({x, z}); }
 	// Tile editors use their own clipped halo bbox, matching Rust's editor bounds;
 	// otherwise use the full generation rectangle rather than the active mapgen
 	// buffer. Ownership remains a separate core-tile test.
@@ -1071,6 +1082,11 @@ struct WorldEditor
 	bool in_door_way(int x, int z) const { return door_ways.contains({x, z}); }
 	void step_door_in(int x, int z) { stepped_doors.emplace(x, z); }
 	bool door_stepped_in(int x, int z) const { return stepped_doors.contains({x, z}); }
+	void claim_building_door(int x, int z) { building_doors.emplace(x, z); }
+	bool building_owns_door(int x, int z) const
+	{
+		return building_doors.contains({x, z});
+	}
 	void keep_door_way_around(int x, int z)
 	{
 		for (int d = 1; d <= 2; ++d) {
@@ -1085,7 +1101,7 @@ struct WorldEditor
 	}
 	void keep_door_approach(int x, int z, int nx, int nz, int tx, int tz, int leaves = 0)
 	{
-		for (int t = -1; t <= std::max(0, leaves); ++t)
+		for (int t = -1; t <= 1 + std::max(0, leaves); ++t)
 			for (int d = 1; d <= 2; ++d)
 				keep_door_way(x + nx * d + tx * t, z + nz * d + tz * t);
 	}
