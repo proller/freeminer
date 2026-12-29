@@ -227,6 +227,12 @@ struct WorldEditor
 	std::shared_ptr<std::set<std::pair<int, int>>> pedestrian_streets =
 			std::make_shared<std::set<std::pair<int, int>>>();
 	std::shared_ptr<std::mutex> pedestrian_streets_mutex = std::make_shared<std::mutex>();
+	// Door approach treads are emitted before the ground pass. Share their X/Z
+	// reservations across tile workers so later street reconciliation leaves
+	// those deliberately graded steps intact.
+	std::shared_ptr<std::set<std::pair<int, int>>> fixed_steps =
+			std::make_shared<std::set<std::pair<int, int>>>();
+	std::shared_ptr<std::mutex> fixed_steps_mutex = std::make_shared<std::mutex>();
 	std::shared_ptr<const CoordinateBitmap> mapped_paths;
 	// Keep mapped sidewalks separate from a road only when each tile can see the
 	// complete sidewalk run; One World pieces must keep a seam-stable width.
@@ -388,6 +394,20 @@ struct WorldEditor
 	bool on_sett_street(int x, int z) const;
 	void register_pedestrian(int x, int z);
 	bool on_pedestrian_street(int x, int z) const;
+	void fix_step(int x, int z)
+	{
+		if (!fixed_steps || !fixed_steps_mutex)
+			return;
+		std::lock_guard lock(*fixed_steps_mutex);
+		fixed_steps->emplace(x, z);
+	}
+	bool fixed_step(int x, int z) const
+	{
+		if (!fixed_steps || !fixed_steps_mutex)
+			return false;
+		std::lock_guard lock(*fixed_steps_mutex);
+		return fixed_steps->contains({x, z});
+	}
 	bool on_sunk_street(int x, int z) const;
 	bool lowers_streets() const { return static_cast<bool>(sunk_streets); }
 	void set_mapped_paths(std::shared_ptr<const CoordinateBitmap> mask)
@@ -478,6 +498,7 @@ struct WorldEditor
 		mapped_trunks.reset();
 	}
 	bool under_mapped_crown(int x, int z) const;
+	bool mapped_trunk_at(int x, int z) const;
 	bool knows_sealed_surface() const;
 	bool surface_is_sealed(int x, int z) const;
 	bool on_carriageway(int x, int z) const;

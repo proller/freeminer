@@ -36,6 +36,12 @@ bool WorldEditor::under_mapped_crown(int x, int z) const
 	return mapped_trunks && mapped_trunks->under_crown(x, z);
 }
 
+bool WorldEditor::mapped_trunk_at(int x, int z) const
+{
+	return mapped_trunks &&
+		   mapped_trunks->trunk_within(x, z, 0, [](int, int) { return true; });
+}
+
 bool WorldEditor::in_drawn(int x, int z) const
 {
 	return drawn_columns && drawn_columns->contains(x, z);
@@ -496,6 +502,8 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.sett_rows_mutex = sett_rows_mutex;
 	worker.pedestrian_streets = pedestrian_streets;
 	worker.pedestrian_streets_mutex = pedestrian_streets_mutex;
+	worker.fixed_steps = fixed_steps;
+	worker.fixed_steps_mutex = fixed_steps_mutex;
 	worker.mapped_paths = mapped_paths;
 	worker.narrow_to_paths = narrow_to_paths;
 	worker.rail_bed = rail_bed;
