@@ -116,6 +116,8 @@ public:
 		TEST(testTreePackRealmMapping);
 		TEST(testTreeSizeTiers);
 		TEST(testTreeConnectivityDenseAndSparse);
+		TEST(testCrownCapsExposedLogs);
+		TEST(testRotatedWoodColumns);
 		TEST(testTreePackCrownCapsAndSlotSpacing);
 		TEST(testMappedPackTreesKeepPositionAndAreNeverThinned);
 		TEST(testMappedPackTreesStandInEveryEcoregionMix);
@@ -209,6 +211,9 @@ public:
 		BlockWithProperties::Properties props{{"test_marker", "preserve-me"}};
 		editor.set_block_with_properties_absolute(
 				BlockWithProperties(SMOOTH_STONE, std::move(props)), 10, 1, 10);
+		const auto original = editor.get_block_with_properties_absolute(10, 1, 10);
+		UASSERT(original.has_value());
+		UASSERT(original->property_values().contains("test_marker"));
 
 		trees::Schematic schem;
 		schem.width = schem.height = schem.length = 1;
@@ -219,7 +224,9 @@ public:
 		const auto placed = editor.get_block_with_properties_absolute(10, 1, 10);
 		UASSERT(placed.has_value());
 		UASSERT(placed->block == OAK_LOG);
-		UASSERT(placed->property_values().at("test_marker") == "preserve-me");
+		const auto marker = placed->property_values().find("test_marker");
+		UASSERT(marker != placed->property_values().end());
+		UASSERT(marker->second == "preserve-me");
 	}
 
 	void testDrawingSchematicRotationIncludesSixteenthTurnState()
@@ -282,6 +289,16 @@ public:
 
 	void testTreeConnectivityDenseAndSparse()
 	{
+		struct RestoreOak
+		{
+			arnis::Block log = arnis::block_definitions::OAK_LOG;
+			arnis::Block leaves = arnis::block_definitions::OAK_LEAVES;
+			~RestoreOak()
+			{
+				arnis::block_definitions::OAK_LOG = log;
+				arnis::block_definitions::OAK_LEAVES = leaves;
+			}
+		} restore_oak;
 		struct RestoreBirch
 		{
 			arnis::Block log = arnis::block_definitions::BIRCH_LOG;
@@ -292,18 +309,17 @@ public:
 				arnis::block_definitions::BIRCH_LEAVES = leaves;
 			}
 		} restore_birch;
+		// Use distinct fake node IDs for the tree palette. Some game node
+		// registries already bind oak logs at 123, which made leaves appear as
+		// log seeds and kept the deliberately stray leaf in the connectivity test.
+		arnis::block_definitions::OAK_LOG = arnis::Block(122);
+		arnis::block_definitions::OAK_LEAVES = arnis::Block(123);
 		arnis::block_definitions::BIRCH_LOG = arnis::Block(124);
 		arnis::block_definitions::BIRCH_LEAVES = arnis::Block(125);
 		UASSERT(arnis::trees::map_block("minecraft:birch_log") == arnis::Block(124));
 		UASSERT(arnis::trees::map_block("minecraft:birch_leaves") == arnis::Block(125));
 		// Standalone unit tests do not register game nodes; give leaves a
 		// distinct ID so they are not mistaken for the default-valued logs.
-		struct RestoreLeaves
-		{
-			arnis::Block original = arnis::block_definitions::OAK_LEAVES;
-			~RestoreLeaves() { arnis::block_definitions::OAK_LEAVES = original; }
-		} restore;
-		arnis::block_definitions::OAK_LEAVES = arnis::Block(123);
 		arnis::structures::SchemDocument source;
 		source.width = 20;
 		source.height = 40;
@@ -323,6 +339,49 @@ public:
 			UASSERTEQ(int, dense.voxels[i].z, sparse.voxels[i].z);
 			UASSERT(dense.voxels[i].block == sparse.voxels[i].block);
 		}
+	}
+
+	void testRotatedWoodColumns()
+	{
+		arnis::trees::Schematic schem;
+		schem.width = schem.length = 5;
+		schem.height = 4;
+		schem.wood_columns = {{2, 2, 0}, {3, 2, 0}, {2, 3, 0}, {3, 3, 0}};
+		const auto held = [](int target_x, int target_z) {
+			return [=](int x, int z) { return x == target_x && z == target_z; };
+		};
+		for (const auto &[x, z] : std::array<std::pair<int, int>, 4>{
+					 {{10, 10}, {11, 10}, {10, 11}, {11, 11}}})
+			UASSERT(arnis::trees::wood_in(schem, 0, 10, 10, held(x, z)));
+		UASSERT(!arnis::trees::wood_in(schem, 0, 10, 10, held(12, 10)));
+		UASSERT(!arnis::trees::wood_in(schem, 0, 10, 10, held(9, 11)));
+		UASSERT(arnis::trees::wood_in(schem, 1, 10, 10, held(9, 11)));
+	}
+
+	void testCrownCapsExposedLogs()
+	{
+		using namespace arnis;
+		TreePlacementBlockFixture blocks;
+		structures::SchemDocument source;
+		source.width = 3;
+		source.length = 1;
+		source.height = 16;
+		for (int y = 0; y < 15; ++y)
+			source.voxels.push_back({1, y, 0, "minecraft:oak_log", {}, {}});
+		for (int y : {9, 14, 15})
+			for (int x : {0, 2})
+				source.voxels.push_back({x, y, 0, "minecraft:oak_leaves", {}, {}});
+		source.voxels.push_back({2, 0, 0, "minecraft:oak_log", {}, {}});
+		source.voxels.push_back({2, 10, 0, "minecraft:oak_log", {}, {}});
+		const auto result = trees::tree_only(source);
+		const auto has = [&](int x, int y, const Block &block) {
+			return std::any_of(
+					result.voxels.begin(), result.voxels.end(), [&](const auto &v) {
+						return v.x == x && v.y == y && v.block == block;
+					});
+		};
+		UASSERT(has(2, 11, OAK_LEAVES));
+		UASSERT(!has(2, 1, OAK_LEAVES));
 	}
 
 	void testTreePackRealmMapping()

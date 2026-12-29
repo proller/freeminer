@@ -40,6 +40,7 @@ if(USE_OSMIUM)
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_osm_land_override.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_peaks.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_planes.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_power.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_railways.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_river_bed.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_range_fetch.cpp
