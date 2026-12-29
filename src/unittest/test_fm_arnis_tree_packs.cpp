@@ -289,6 +289,16 @@ public:
 
 	void testTreeConnectivityDenseAndSparse()
 	{
+		struct RestoreOak
+		{
+			arnis::Block log = arnis::block_definitions::OAK_LOG;
+			arnis::Block leaves = arnis::block_definitions::OAK_LEAVES;
+			~RestoreOak()
+			{
+				arnis::block_definitions::OAK_LOG = log;
+				arnis::block_definitions::OAK_LEAVES = leaves;
+			}
+		} restore_oak;
 		struct RestoreBirch
 		{
 			arnis::Block log = arnis::block_definitions::BIRCH_LOG;
@@ -299,18 +309,17 @@ public:
 				arnis::block_definitions::BIRCH_LEAVES = leaves;
 			}
 		} restore_birch;
+		// Use distinct fake node IDs for the tree palette. Some game node
+		// registries already bind oak logs at 123, which made leaves appear as
+		// log seeds and kept the deliberately stray leaf in the connectivity test.
+		arnis::block_definitions::OAK_LOG = arnis::Block(122);
+		arnis::block_definitions::OAK_LEAVES = arnis::Block(123);
 		arnis::block_definitions::BIRCH_LOG = arnis::Block(124);
 		arnis::block_definitions::BIRCH_LEAVES = arnis::Block(125);
 		UASSERT(arnis::trees::map_block("minecraft:birch_log") == arnis::Block(124));
 		UASSERT(arnis::trees::map_block("minecraft:birch_leaves") == arnis::Block(125));
 		// Standalone unit tests do not register game nodes; give leaves a
 		// distinct ID so they are not mistaken for the default-valued logs.
-		struct RestoreLeaves
-		{
-			arnis::Block original = arnis::block_definitions::OAK_LEAVES;
-			~RestoreLeaves() { arnis::block_definitions::OAK_LEAVES = original; }
-		} restore;
-		arnis::block_definitions::OAK_LEAVES = arnis::Block(123);
 		arnis::structures::SchemDocument source;
 		source.width = 20;
 		source.height = 40;
