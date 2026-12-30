@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "test.h"
 #include "mapgen/earth/fm_earth_far_osm_shape.h"
+#include "mapgen/earth/fm_earth_far_osm_index.h"
 #include "mapgen/earth/fm_earth_far_osm_build.h"
 #include "mapgen/earth/fm_earth_far_osm_cache.h"
 #include "porting.h"
@@ -28,6 +29,8 @@ public:
 		TEST(testAssembleRings);
 		TEST(testRasterizeRing);
 		TEST(testFillTerrain);
+		TEST(testTerrainSamples);
+		TEST(testFeatureIndex);
 		TEST(testVoxelizeBlock);
 		TEST(testThinOutlineKeepsOneCell);
 		TEST(testRoadRank);
@@ -53,6 +56,8 @@ public:
 	void testAssembleRings();
 	void testRasterizeRing();
 	void testFillTerrain();
+	void testTerrainSamples();
+	void testFeatureIndex();
 	void testVoxelizeBlock();
 	void testThinOutlineKeepsOneCell();
 	void testRoadRank();
@@ -300,15 +305,66 @@ void TestFmEarthFarOsm::testFillTerrain()
 	UASSERT(cells[cellIndex(0, 5, 0)] == Cell::Surface);
 	UASSERT(cells[cellIndex(0, 6, 0)] == Cell::Air);
 
-	// A column without elevation data stays open.
+	// A column without elevation data uses the client terrain fallback.
 	fillTerrain(
 			0, 0, 0, 4,
 			[](std::int64_t x, std::int64_t) {
 				return x == 0 ? std::numeric_limits<double>::quiet_NaN() : 20.0;
 			},
 			cells);
-	UASSERT(cells[cellIndex(0, 0, 0)] == Cell::Air);
+	UASSERT(cells[cellIndex(0, 0, 0)] == Cell::Surface);
 	UASSERT(cells[cellIndex(1, 0, 0)] == Cell::Stone);
+}
+
+void TestFmEarthFarOsm::testTerrainSamples()
+{
+	int samples = 0;
+	const auto terrain = sampleTerrain(0, 0, 4, [&](std::int64_t x, std::int64_t z) {
+		++samples;
+		if (x == 12 && z == 28)
+			return 1500.0;
+		if (x == 20 && z == 24)
+			return -400.0;
+		return 20.0;
+	});
+	UASSERTEQ(int, samples, block_cells *block_cells);
+	UASSERTEQ(double, terrain.highest, 1500.0);
+	UASSERTEQ(double, terrain.lowest, -400.0);
+	UASSERTEQ(double, terrain.heights[columnIndex(3, 7)], 1500.0);
+}
+
+void TestFmEarthFarOsm::testFeatureIndex()
+{
+	std::vector<Road> roads;
+	for (int i = 0; i < 100; ++i) {
+		Road road;
+		road.min_x = road.max_x = i * 10;
+		road.min_z = 0;
+		road.max_z = 20;
+		road.first = i;
+		roads.push_back(road);
+	}
+	roads[50].half_width = 20.0f;
+	const FeatureIndex<Road> index(roads);
+	const auto selected = index.select(roads, {480, 1, 481, 10});
+	UASSERTEQ(size_t, selected.size(), 2);
+	UASSERTEQ(uint32_t, selected[0].first, 48);
+	UASSERTEQ(uint32_t, selected[1].first, 50);
+	UASSERT(index.select(roads, {-100, 0, -50, 20}).empty());
+
+	std::vector<LandArea> land(40);
+	for (size_t i = 0; i < land.size(); ++i) {
+		land[i].ring.min_x = -100 - static_cast<int>(i);
+		land[i].ring.max_x = 100 + i;
+		land[i].ring.min_z = -100;
+		land[i].ring.max_z = 100;
+		land[i].ring.first = i;
+	}
+	const FeatureIndex<LandArea> land_index(land);
+	const auto overlap = land_index.select(land, {-1, -1, 1, 1});
+	UASSERTEQ(size_t, overlap.size(), land.size());
+	for (size_t i = 0; i < overlap.size(); ++i)
+		UASSERTEQ(uint32_t, overlap[i].ring.first, i);
 }
 
 void TestFmEarthFarOsm::testVoxelizeBlock()
@@ -1036,7 +1092,7 @@ void TestFmEarthFarOsm::testCacheInfo()
 	UASSERT(!cacheParseGenerator(
 			"freeminer-far-osm-cache-v8 max_step=99 min_cells_milli=500 "
 			"buildings=12 roads=12 lights=11 airports=13 water=15 landcover=15")
-					 .has_value());
+					.has_value());
 
 	// Feature limits cap the stored feature bucket. Buildings and roads also
 	// survive while their lights are used, even if their own drawing limit is

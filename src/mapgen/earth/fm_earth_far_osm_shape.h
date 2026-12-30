@@ -33,6 +33,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -539,6 +540,33 @@ inline std::int64_t surfaceCellSample(double surface, std::int64_t cell)
 	return std::floor(surface / static_cast<double>(cell)) * static_cast<double>(cell);
 }
 
+// The exact heights used by all voxel cells of a far block. Compute the
+// bounds while sampling them once, so terrain culling cannot miss a narrow peak.
+struct TerrainSamples
+{
+	std::array<double, block_cells * block_cells> heights;
+	double lowest{std::numeric_limits<double>::infinity()};
+	double highest{-std::numeric_limits<double>::infinity()};
+};
+
+template <typename Ground>
+TerrainSamples sampleTerrain(
+		std::int64_t origin_x, std::int64_t origin_z, std::int64_t cell, Ground &&ground)
+{
+	TerrainSamples result;
+	for (int z = 0; z < block_cells; ++z) {
+		for (int x = 0; x < block_cells; ++x) {
+			const auto surface = ground(origin_x + x * cell, origin_z + z * cell);
+			result.heights[columnIndex(x, z)] = surface;
+			if (std::isfinite(surface)) {
+				result.lowest = std::min(result.lowest, surface);
+				result.highest = std::max(result.highest, surface);
+			}
+		}
+	}
+	return result;
+}
+
 // Fills the block with terrain: stone below the surface cell, the two cells
 // around the ground for the client's climate fallback, and air above them.
 // `ground` returns the terrain node Y for a world X/Z cell sample; a value that
@@ -552,8 +580,12 @@ inline void fillTerrain(std::int64_t origin_x, std::int64_t origin_y,
 	for (int z = 0; z < block_cells; ++z) {
 		for (int x = 0; x < block_cells; ++x) {
 			const double surface = ground(origin_x + x * cell, origin_z + z * cell);
-			if (!std::isfinite(surface))
+			if (!std::isfinite(surface)) {
+				// An unknown column delegates its occupancy to the client mapgen.
+				for (int y = 0; y < block_cells; ++y)
+					cells[cellIndex(x, y, z)] = Cell::Surface;
 				continue;
+			}
 			const auto ground_cell =
 					static_cast<std::int64_t>(surfaceCellSample(surface, cell));
 			for (int y = 0; y < block_cells; ++y) {

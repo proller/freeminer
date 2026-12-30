@@ -39,12 +39,29 @@ namespace earth_far_osm
 // Schedules a far block for background generation. Missing blocks are requested
 // again by the client from time to time, and a finished block is also queued for
 // delivery to the clients that asked for it.
-void requestBlock(
-		MapgenEarth *mg, Server *server, const v3bpos_t &bpos, block_step_t step);
+enum class RequestResult
+{
+	Disabled,
+	Pending,
+	Empty
+};
 
+class Generator;
 #if USE_OSMIUM
+RequestResult requestBlock(MapgenEarth *mg, Server *server, const v3bpos_t &bpos,
+		block_step_t step, bool stale);
+void stop(Server *server);
 // Parses the building outlines of one OSM PBF extract into world nodes.
 std::shared_ptr<const Tile> parseTile(
 		const std::string &path, const Projection &projection);
+#else
+inline RequestResult requestBlock(
+		MapgenEarth *, Server *, const v3bpos_t &, block_step_t, bool)
+{
+	return RequestResult::Disabled;
+}
+inline void stop(Server *)
+{
+}
 #endif
 }

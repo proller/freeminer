@@ -11,6 +11,7 @@
 #include "threading/concurrent_unordered_map.h"
 #include "threading/concurrent_set.h"
 #include "util/unordered_map_hash.h"
+#include <array>
 #include <atomic>
 #include "msgpack_fix.h"
 // ===
@@ -257,6 +258,7 @@ public:
 	{
 		uint32_t iteration{};
 		int32_t retry_after{};
+		int32_t stale_after{};
 	};
 	using far_block_requests_t =
 			std::vector<std::unordered_map<v3bpos_t, FarBlockRequest>>;
@@ -266,6 +268,9 @@ public:
 	far_blocks_ready_t far_blocks_ready{FARMESH_STEP_MAX};
 	uint32_t far_blocks_requested_iteration{};
 	bool far_blocks_requested_iteration_valid{};
+	// Resume current and expiring requests at the next LOD after each disk slice.
+	std::array<block_step_t, 2> far_blocks_next_step{FARMESH_STEP_MAX - 1, FARMESH_STEP_MAX - 1};
+	block_step_t far_blocks_ready_next_step{FARMESH_STEP_MAX - 1};
 	std::mutex far_blocks_requested_mutex;
 	//  Weather updates do not alter voxel delivery timestamps.
 	weather::ClientSync m_weather_sync;
