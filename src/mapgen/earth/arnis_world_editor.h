@@ -247,6 +247,9 @@ struct WorldEditor
 	// Columns occupied by landmark/building-entry drawings. Vegetation and other
 	// decorative passes keep these columns clear, including tile-worker halos.
 	std::shared_ptr<const fm::DrawnColumns> drawn_columns;
+	// Open-ground skylight cells are shared with tile workers so trees and the
+	// final glass pass agree on exclusions at streamed-region boundaries.
+	std::shared_ptr<const CoordinateBitmap> skylights;
 	// Building relief is blocked from street clearance while a building is emitted.
 	bool relief_guard{false};
 	std::shared_ptr<const stations::SparseCells> station_tree_clearance;
@@ -445,6 +448,11 @@ struct WorldEditor
 	{
 		drawn_columns = std::move(mask);
 	}
+	void set_skylights(std::shared_ptr<const CoordinateBitmap> mask)
+	{
+		skylights = std::move(mask);
+	}
+	bool at_skylight(int x, int z) const;
 	bool in_drawn(int x, int z) const;
 	void set_station_tree_clearance(std::shared_ptr<const stations::SparseCells> mask)
 	{
@@ -496,6 +504,7 @@ struct WorldEditor
 		station_tunnel_pins.reset();
 		fuel_index.reset();
 		mapped_trunks.reset();
+		skylights.reset();
 	}
 	bool under_mapped_crown(int x, int z) const;
 	bool mapped_trunk_at(int x, int z) const;

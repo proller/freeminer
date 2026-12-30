@@ -512,6 +512,7 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.piste_index = piste_index;
 	worker.tree_keep_clear = tree_keep_clear;
 	worker.drawn_columns = drawn_columns;
+	worker.skylights = skylights;
 	worker.relief_guard = relief_guard;
 	worker.station_tree_clearance = station_tree_clearance;
 	worker.station_track_beds = station_track_beds;
@@ -1909,6 +1910,10 @@ bool WorldEditor::is_mapped_water(int x, int z) const
 bool WorldEditor::water_at(int x, int z) const
 {
 	return (water_areas && water_areas->contains(x, z)) || is_mapped_water(x, z);
+}
+bool WorldEditor::at_skylight(int x, int z) const
+{
+	return skylights && skylights->contains(x, z);
 }
 std::optional<Block> WorldEditor::forest_floor_at(int x, int z) const
 {
