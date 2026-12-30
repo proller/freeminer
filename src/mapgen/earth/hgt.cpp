@@ -23,6 +23,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "hgt.h"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -157,13 +158,20 @@ height::height_t hgts::get(const height_hgt::ll_t lat, const height_hgt::ll_t lo
 		}
 	}
 
-	// Try each layer with lock
+	// Serialize cold loads of the same tile, including concurrent far OSM
+	// workers. Layer maps must be accessed only while holding their mutex.
+	// The thread-local warm path above never takes this lock.
+	static std::array<std::mutex, 64> tile_load_locks;
+	const auto tile_lock =
+			std::unique_lock(tile_load_locks[tile_key % tile_load_locks.size()]);
 	for (auto &layer : layers) {
+		bool needs_load = true;
 		{
 			const auto lock = std::unique_lock(mutex);
 			if (const auto it = layer.container.find(lat1); it != layer.container.end()) {
 				if (const auto inner_it = it->second.find(lon1);
 						inner_it != it->second.end()) {
+					needs_load = false;
 					const auto result = inner_it->second->get(lat, lon);
 					const auto processed_result = layer.post_process(result);
 
@@ -181,9 +189,7 @@ height::height_t hgts::get(const height_hgt::ll_t lat, const height_hgt::ll_t lo
 
 		// Load data outside the lock if needed and within valid range
 		if (lat <= 90 && lat >= -90 && lon <= 180 && lon >= -180) {
-			const auto &container_lat1 = layer.container[lat1];
-
-			if (!container_lat1.contains(lon1)) {
+			if (needs_load) {
 				auto hgt = layer.factory(folder, lat, lon);
 				const int lat_dec = hgt->lat_start(lat);
 				const int lon_dec = hgt->lon_start(lon);
@@ -1010,7 +1016,7 @@ height::height_t height::get(ll_t lat, ll_t lon)
 				//lat_seconds, lon_seconds,
 				seconds_per_px_x, seconds_per_px_y, lat, lon, lat_loaded, lon_loaded,
 				(lat - lat_loaded), pixel_per_deg_x, (lon - lon_loaded), pixel_per_deg_y);
-		//return height[2]; // debug not interpolated
+	//return height[2]; // debug not interpolated
 #endif
 
 	// ratio where X lays

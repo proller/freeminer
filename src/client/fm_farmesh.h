@@ -126,6 +126,12 @@ private:
 	std::atomic_uint last_distance_max{};
 	int go_direction(const size_t dir_n);
 	int go_flat();
+	// Exact Earth terrain bounds are reused across overlapping grid refreshes.
+	using FlatHeightRanges =
+			std::array<std::unordered_map<v3bpos_t, std::pair<pos_t, pos_t>>,
+					FARMESH_STEP_MAX>;
+	FlatHeightRanges m_flat_height_ranges;
+	uint8_t m_flat_height_cell_pow{255};
 	int go_view();
 	int go_visible();
 	int go_container(bool only_received, const block_step_t step_limit = 0,

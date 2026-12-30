@@ -45,6 +45,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include "map.h"
 #include "mapblock.h"
 #include "mapnode.h"
+#include "mapgen/earth/fm_earth_far_osm.h"
 #include "network/fm_networkprotocol.h"
 #include "network/fm_gravity_sync.h"
 #include "network/networkpacket.h"
@@ -666,6 +667,7 @@ void Server::handleCommand_GetBlocks(NetworkPacket *pkt)
 	{
 		ServerMap::far_blocks_req_t blocks;
 		packet[TOSERVER_GET_BLOCKS_BLOCKS].convert(blocks);
+		const auto uptime = static_cast<int32_t>(getUptime());
 
 		auto newest_iteration = client->far_blocks_requested_iteration;
 		auto have_iteration = client->far_blocks_requested_iteration_valid;
@@ -681,10 +683,12 @@ void Server::handleCommand_GetBlocks(NetworkPacket *pkt)
 		if (have_iteration &&
 				(!client->far_blocks_requested_iteration_valid ||
 						newest_iteration != client->far_blocks_requested_iteration)) {
+			// The new footprint is delivered in several batches. Give overlapping
+			// requests time to be renewed and keep their queued generation work.
 			for (auto &step_data : client->far_blocks_requested)
-				step_data.clear();
-			for (auto &step_data : client->far_blocks_ready)
-				step_data.clear();
+				for (auto &[pos, request] : step_data)
+					if (!request.stale_after)
+						request.stale_after = uptime + 15;
 			client->far_blocks_requested_iteration = newest_iteration;
 			client->far_blocks_requested_iteration_valid = true;
 		}
@@ -697,11 +701,9 @@ void Server::handleCommand_GetBlocks(NetworkPacket *pkt)
 			if (iteration != client->far_blocks_requested_iteration)
 				continue;
 
-			client->far_blocks_requested[step].try_emplace(
-					bpos, RemoteClient::FarBlockRequest{
-								  .iteration{iteration},
-								  .retry_after{},
-						  });
+			auto &request = client->far_blocks_requested[step][bpos];
+			request.iteration = iteration;
+			request.stale_after = 0;
 			queued = true;
 		}
 	}
@@ -722,6 +724,9 @@ MapDatabase *GetFarDatabase(MapDatabase *dbase, ServerMap::far_dbases_t &far_dba
 		return {};
 	}
 
+	// The send, merge and generation workers may open the same level concurrently.
+	static std::mutex database_mutex;
+	const std::lock_guard lock(database_mutex);
 	if (const auto dbase = far_dbases[step].get()) {
 		return dbase;
 	}
@@ -896,7 +901,10 @@ bool Server::isFarBlockRequested(const v3bpos_t &bpos, block_step_t step)
 		if (!client)
 			continue;
 		const std::lock_guard request_lock(client->far_blocks_requested_mutex);
-		if (client->far_blocks_requested[step].contains(bpos))
+		const auto &requests = client->far_blocks_requested[step];
+		if (const auto it = requests.find(bpos);
+				it != requests.end() &&
+				(!it->second.stale_after || it->second.stale_after > getUptime()))
 			return true;
 	}
 	return false;
@@ -1109,6 +1117,7 @@ void Server::shutdownAsyncTasks()
 		pool = std::move(m_async_pool);
 	}
 
+	earth_far_osm::stop(this);
 	if (pool) {
 		pool.reset();
 		actionstream << "Server async task pool stopped." << std::endl;

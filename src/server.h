@@ -62,6 +62,11 @@ public:
 	{}
 };
 
+namespace earth_far_osm
+{
+class Generator;
+}
+
 namespace progschj
 {
 class ThreadPool;
@@ -905,6 +910,8 @@ public:
 	void handleCommand_GetBlocks(NetworkPacket *pkt);
 	void handleCommand_InitFm(NetworkPacket *pkt);
 	Map::far_dbases_t far_dbases;
+	std::mutex far_osm_mutex;
+	std::shared_ptr<earth_far_osm::Generator> far_osm_generator;
 	void QueueFarBlockReady(const MapBlockPtr &block, block_step_t step);
 	bool isFarBlockRequested(const v3bpos_t &bpos, block_step_t step);
 	uint32_t SendFarBlocks(float dtime);

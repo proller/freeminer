@@ -20,6 +20,8 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "client/fm_farmesh.h"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <exception>
 #include <memory>
@@ -119,48 +121,62 @@ void Client::sendGetBlocks()
 	if (!farmesh_server)
 		return;
 
-	ServerMap::far_blocks_ask_t far_blocks;
+	ServerMap::far_blocks_req_t far_blocks;
 	{
 		const auto lock = m_env.getClientMap().m_far_blocks_ask.lock_unique_rec();
 		auto &pending = m_env.getClientMap().m_far_blocks_ask;
 		const auto camera = getNodeBlockPos(m_env.getClientMap().far_cam_pos_mesh);
-		std::vector<v3bpos_t> positions;
-		positions.reserve(pending.size());
+		std::array<std::vector<v3bpos_t>, FARMESH_STEP_MAX> positions;
 		const auto iteration = m_env.getClientMap().far_iteration_grid;
 		for (auto it = pending.begin(); it != pending.end();) {
-			// The server rejects requests from older grid generations.
 			if (it->second.second != iteration) {
 				it = pending.erase(it);
 				continue;
 			}
-			positions.push_back(it->first);
+			positions[it->second.first].push_back(it->first);
 			++it;
 		}
-		const auto distance = [&](const v3bpos_t &pos) {
-			const auto delta = v3opos_t::from(pos) - v3opos_t::from(camera);
-			return delta.getLengthSQ();
-		};
-		const auto count = std::min<size_t>(512, positions.size());
-		std::partial_sort(positions.begin(), positions.begin() + count, positions.end(),
-				[&](const auto &a, const auto &b) { return distance(a) < distance(b); });
-		for (size_t i = 0; i < count; ++i) {
-			const auto it = pending.find(positions[i]);
-			far_blocks.emplace(*it);
-			pending.erase(it);
+		constexpr size_t batch_size = 512;
+		// Share the batch among LODs, starting with the smallest step. Within
+		// each LOD, prefer nearby cells.
+		std::array<size_t, FARMESH_STEP_MAX> offsets{};
+		for (size_t step = 0; step < positions.size(); ++step) {
+			auto &bucket = positions[step];
+			const auto distance = [&](const v3bpos_t &pos) {
+				const double half = (uint64_t{1} << step) / 2.0;
+				const auto delta = v3opos_t::from(pos) - v3opos_t::from(camera) +
+								   v3opos_t(half, half, half);
+				return delta.getLengthSQ();
+			};
+			const auto count = std::min(batch_size, bucket.size());
+			std::partial_sort(bucket.begin(), bucket.begin() + count, bucket.end(),
+					[&](const auto &a, const auto &b) {
+						return distance(a) < distance(b);
+					});
+		}
+		while (far_blocks.size() < batch_size) {
+			bool found = false;
+			for (size_t step = 0;
+					step < positions.size() && far_blocks.size() < batch_size; ++step) {
+				const auto &bucket = positions[step];
+				auto &offset = offsets[step];
+				if (offset == bucket.size())
+					continue;
+				const auto it = pending.find(bucket[offset++]);
+				far_blocks.emplace(*it);
+				pending.erase(it);
+				found = true;
+			}
+			if (!found)
+				break;
 		}
 	}
 
-	if (far_blocks.empty()) {
+	if (far_blocks.empty())
 		return;
-	}
 
 	MSGPACK_PACKET_INIT((int)TOSERVER_GET_BLOCKS, 1);
-
-	// DUMP("ask far blocks", far_blocks.size());
-
-	PACK(TOSERVER_GET_BLOCKS_BLOCKS,
-			static_cast<std::remove_reference_t<decltype(far_blocks)>::full_type>(
-					far_blocks));
+	PACK(TOSERVER_GET_BLOCKS_BLOCKS, far_blocks);
 #if MINETEST_PROTO
 	NetworkPacket pkt(TOSERVER_GET_BLOCKS, buffer.size());
 	pkt.putLongString({buffer.data(), buffer.size()});
