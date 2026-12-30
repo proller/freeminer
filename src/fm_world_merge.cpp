@@ -46,6 +46,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include "fm_world_merge.h"
 #include "fm_world_merge_enclosure.h"
 #include "fm_far_node.h"
+#include "fm_far_database.h"
 
 static video::SColor get_light_source_color(const ContentFeatures &cf)
 {
@@ -792,18 +793,22 @@ WorldMerger::one_block_stat_t WorldMerger::merge_one_block(MapDatabase *dbase,
 
 	// Sparse lamps may lose the terrain occupancy vote to air. Their retained
 	// light points still need a saved/generated block for subsequent LODs.
-	if (not_empty_nodes || !block_up->m_light_points->empty()) {
-		block_up->setGenerated(true);
-		if (!ServerMap::saveBlock(block_up.get(), dbase_up, m_map_compression_level)) {
-			one_step_stat.deferred = true;
-			return one_step_stat;
+	{
+		const auto write_lock = farmesh::lockFarBlockWrite(bpos_aligned, step + 1);
+		if (not_empty_nodes || !block_up->m_light_points->empty()) {
+			block_up->setGenerated(true);
+			if (!ServerMap::saveBlock(
+						block_up.get(), dbase_up, m_map_compression_level)) {
+				one_step_stat.deferred = true;
+				return one_step_stat;
+			}
+			if (far_block_ready_func) {
+				block_up->far_step = step + 1;
+				far_block_ready_func(block_up, step + 1);
+			}
+		} else {
+			dbase_up->deleteBlock(bpos_aligned);
 		}
-		if (far_block_ready_func) {
-			block_up->far_step = step + 1;
-			far_block_ready_func(block_up, step + 1);
-		}
-	} else {
-		dbase_up->deleteBlock(bpos_aligned);
 	}
 	finish_lighting();
 

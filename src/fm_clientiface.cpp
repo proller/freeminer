@@ -760,17 +760,16 @@ uint32_t RemoteClient::SendFarBlocks(
 
 	const static thread_local int32_t retry_interval = static_cast<int32_t>(
 			std::max(1.0f, g_settings->getFloat("client_unload_unused_data_timeout")));
-	std::multimap<int32_t, MapBlockPtr> ordered;
+	std::vector<MapBlockPtr> ordered;
 	uint16_t sent_cnt{};
 	constexpr uint16_t send_max{100};
-	bool disk_budget_exhausted{};
+	bool more_work{};
 	WITH_UNIQUE_LOCK(far_blocks_requested_mutex)
 	{
 		const auto queue_block = [&ordered, &sent_cnt](
 										 const MapBlockPtr &block, block_step_t step) {
 			block->far_step = step;
-			// Reverse traversal below sends the smallest far step first.
-			ordered.emplace(-static_cast<int32_t>(step), block);
+			ordered.push_back(block);
 			++sent_cnt;
 		};
 
@@ -834,80 +833,98 @@ uint32_t RemoteClient::SendFarBlocks(
 			}
 		}
 
+		const auto advance = [](block_step_t &step) {
+			const auto current = step;
+			step = step + 1 < FARMESH_STEP_MAX ? step + 1 : 0;
+			return current;
+		};
 		const auto queue_ready = [&](uint16_t limit) {
-			for (block_step_t step = 0;
-					step < far_blocks_ready.size() && sent_cnt < limit; ++step) {
-				auto &ready = far_blocks_ready[step];
-				for (auto it = ready.begin(); it != ready.end() && sent_cnt < limit;) {
-					// A repeated request may arrive while a ready block is queued.
+			while (sent_cnt < limit) {
+				bool found = false;
+				for (size_t i = 0; i < far_blocks_ready.size() && sent_cnt < limit; ++i) {
+					const auto step = advance(far_blocks_ready_next_step);
+					auto &ready = far_blocks_ready[step];
+					if (ready.empty())
+						continue;
+					const auto it = ready.begin();
 					far_blocks_requested[step].erase(it->first);
 					queue_block(it->second, step);
-					it = ready.erase(it);
+					ready.erase(it);
+					found = true;
+				}
+				if (!found)
+					break;
+			}
+		};
+		queue_ready(send_max / 2);
+		const auto disk_deadline = porting::getTimeMs() + 10;
+		auto *earth = dynamic_cast<MapgenEarth *>(
+				m_env->m_server->getEmergeManager()->getFirstMapgen());
+
+		// Keep the disk slices fair across LODs, even when a fine level has
+		// thousands of misses. Reserve time for expiring requests and retain the
+		// cursor across calls when the budget is exhausted.
+		const auto process_requests = [&](bool stale, uint16_t limit, uint64_t deadline) {
+			for (size_t i = 0; i < far_blocks_requested.size() && sent_cnt < limit; ++i) {
+				if (porting::getTimeMs() >= deadline) {
+					more_work = true;
+					break;
+				}
+				const auto step = advance(far_blocks_next_step[stale]);
+				auto &requested = far_blocks_requested[step];
+				MapDatabase *dbase{};
+				bool checked_database{};
+				unsigned checked = 0;
+				for (auto it = requested.begin();
+						it != requested.end() && sent_cnt < limit;) {
+					auto &request = it->second;
+					if ((request.stale_after && request.stale_after <= uptime) ||
+							far_blocks_ready[step].contains(it->first)) {
+						it = requested.erase(it);
+						continue;
+					}
+					if (request.retry_after > uptime ||
+							(request.stale_after != 0) != stale) {
+						++it;
+						continue;
+					}
+					if (checked >= 16 || porting::getTimeMs() >= deadline) {
+						more_work = true;
+						break;
+					}
+					++checked;
+					if (!checked_database) {
+						dbase = GetFarDatabase(m_env->m_map->m_db.dbase,
+								m_env->m_server->far_dbases, m_env->m_map->m_savedir,
+								step);
+						checked_database = true;
+					}
+					const auto block =
+							dbase ? loadBlockNoStore(m_env->m_map.get(), dbase, it->first)
+								  : nullptr;
+					if (block) {
+						queue_block(block, step);
+						it = requested.erase(it);
+						continue;
+					}
+
+					request.retry_after = uptime + retry_interval;
+					if (step > 0 &&
+							earth_far_osm::requestBlock(earth, m_env->m_server, it->first,
+									step, stale) == earth_far_osm::RequestResult::Pending)
+						request.retry_after = uptime + 1;
+					++it;
 				}
 			}
 		};
-		// Reserve half the batch for disk requests, then reuse any spare capacity.
-		queue_ready(send_max / 2);
-		const auto disk_deadline = porting::getTimeMs() + 10;
-
-		// Ordinary requests stay lazy. A database miss gets one infrequent safety
-		// retry; a merge notification above makes it immediately ready.
-		for (block_step_t step = 0; step < far_blocks_requested.size() &&
-									sent_cnt < send_max && !disk_budget_exhausted;
-				++step) {
-			auto &requested = far_blocks_requested[step];
-			MapDatabase *dbase{};
-			bool checked_database{};
-			for (auto it = requested.begin();
-					it != requested.end() && sent_cnt < send_max;) {
-				if (far_blocks_ready[step].contains(it->first)) {
-					it = requested.erase(it);
-					continue;
-				}
-				if (it->second.retry_after > uptime) {
-					++it;
-					continue;
-				}
-
-				if (porting::getTimeMs() >= disk_deadline) {
-					disk_budget_exhausted = true;
-					break;
-				}
-
-				if (!checked_database) {
-					dbase = GetFarDatabase(m_env->m_map->m_db.dbase,
-							m_env->m_server->far_dbases, m_env->m_map->m_savedir, step);
-					checked_database = true;
-				}
-				const auto block =
-						dbase ? loadBlockNoStore(m_env->m_map.get(), dbase, it->first)
-							  : nullptr;
-				if (!block) {
-					it->second.retry_after = uptime + retry_interval;
-					// Regions without merged world data can still contain OSM
-					// buildings. They are voxelized in the background and delivered
-					// by the next far block check.
-					if (step > 0) {
-						earth_far_osm::requestBlock(
-								dynamic_cast<MapgenEarth *>(
-										m_env->m_server->getEmergeManager()
-												->getFirstMapgen()),
-								m_env->m_server, it->first, step);
-					}
-					++it;
-					continue;
-				}
-
-				queue_block(block, step);
-				it = requested.erase(it);
-			}
-		}
+		process_requests(false, send_max - 10, disk_deadline - 2);
+		process_requests(true, send_max, disk_deadline);
 		queue_ready(send_max);
 	}
 
 	if (ordered.empty())
 		// Continue unfinished lookups promptly even if this slice only found misses.
-		return disk_budget_exhausted ? 1 : 0;
+		return more_work ? 1 : 0;
 
 	g_profiler->add("Server: Far blocks sent", sent_cnt);
 	std::vector<MapBlockPtr> blocks;
@@ -916,12 +933,12 @@ uint32_t RemoteClient::SendFarBlocks(
 			m_env->m_server->SendBlocksFm(
 					peer_id, blocks, serialization_version, net_proto_version);
 	};
-	for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
+	for (const auto &block : ordered) {
 		if (net_proto_version_fm < 3) {
 			m_env->m_server->SendBlockFm(
-					peer_id, it->second, serialization_version, net_proto_version);
+					peer_id, block, serialization_version, net_proto_version);
 		} else {
-			blocks.emplace_back(it->second);
+			blocks.emplace_back(block);
 			if (blocks.size() >= send_max) {
 				send();
 				blocks.clear();

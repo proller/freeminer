@@ -23,6 +23,8 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -102,27 +104,36 @@ void FarMesh::sourceReceived(const v3bpos_t &pos, block_step_t step)
 	if (!step || step >= FARMESH_STEP_MAX)
 		return;
 	const auto pow = step + m_control->cell_size_pow;
-	const v3bpos_t origin(
-			(pos.X >> pow) << pow, (pos.Y >> pow) << pow, (pos.Z >> pow) << pow);
+	const bpos_t stride = bpos_t{1} << step;
+	const auto owner_pos = [&](const v3bpos_t &p) {
+		return v3bpos_t((p.X >> pow) << pow, (p.Y >> pow) << pow, (p.Z >> pow) << pow);
+	};
+	const auto origin = owner_pos(pos);
+	std::vector<MapBlockPtr> owners;
 	auto &storage = m_client->getEnv().getClientMap().far_blocks_storage[step];
-	MapBlockPtr owner;
 	{
 		const auto lock = storage.lock_shared_rec();
-		const auto it = storage.find(origin);
-		if (it != storage.end())
-			owner = it->second.block;
+		// Meshes sample the storage blocks on their boundaries, including
+		// neighbors. A late OSM block must also refresh those surfaces.
+		std::unordered_set<v3bpos_t> positions{origin};
+		for (int x = -1; x <= 1; ++x)
+			for (int y = -1; y <= 1; ++y)
+				for (int z = -1; z <= 1; ++z)
+					positions.emplace(owner_pos(pos + v3bpos_t(x, y, z) * stride));
+		for (const auto &p : positions)
+			if (const auto it = storage.find(p); it != storage.end() && it->second.block)
+				owners.push_back(it->second.block);
 	}
-	if (!owner)
-		return;
 	const std::lock_guard lock(m_queue_mutex);
-	// A queued job will see this data. A running job needs one follow-up;
-	// createFarMesh's completion CAS preserves this invalidation.
-	const auto status = owner->far_status.load();
-	if (status != MapBlock::far_status_e::s4_mesh_enqueued &&
-			status != MapBlock::far_status_e::s3_recieved) {
-		// Batch arrivals for this large mesh, without postponing it on every packet.
-		owner->far_make_mesh_timestamp = m_client->m_uptime + 1.0;
-		owner->far_status = MapBlock::far_status_e::s3_recieved;
+	for (const auto &owner : owners) {
+		const auto status = owner->far_status.load();
+		if (status != MapBlock::far_status_e::s4_mesh_enqueued &&
+				status != MapBlock::far_status_e::s3_recieved) {
+			// A queued job sees the new data. A running job needs a follow-up.
+			// Batch neighboring arrivals without postponing on every packet.
+			owner->far_make_mesh_timestamp = m_client->m_uptime + 1.0;
+			owner->far_status = MapBlock::far_status_e::s3_recieved;
+		}
 	}
 }
 
@@ -176,12 +187,13 @@ bool FarMesh::sourcesReady(const MapBlockPtr &block)
 bool FarMesh::queueFarBlock(const MapBlockPtr &block, bool low_priority)
 {
 	// Source availability controls retries, not whether a partial mesh can draw.
-	sourcesReady(block);
+	const bool sources_ready = sourcesReady(block);
 	const auto status = block->far_status.load();
 	if (status != MapBlock::far_status_e::s2_requested &&
 			status != MapBlock::far_status_e::s3_recieved)
 		return false;
-	if (!m_fast_move && m_client->m_uptime < block->far_make_mesh_timestamp)
+	if (!sources_ready && !m_fast_move &&
+			m_client->m_uptime < block->far_make_mesh_timestamp)
 		return false;
 	if (m_view && m_view->levels &&
 			!m_view->intersects(block->getPos(),
@@ -585,60 +597,102 @@ int FarMesh::go_flat()
 	const auto player_block_pos =
 			getNodeBlockPos(m_client->getEnv().getClientMap().far_cam_pos_grid);
 	constexpr bool cell_each = false;
+	const bool earth = mg->getType() == MAPGEN_EARTH;
+	if (m_flat_height_cell_pow != draw_control.cell_size_pow) {
+		m_flat_height_ranges = {};
+		m_flat_height_cell_pow = draw_control.cell_size_pow;
+	}
+	FlatHeightRanges next_ranges;
+	std::array<std::vector<v3bpos_t>, FARMESH_STEP_MAX> columns;
 	std::array<std::unordered_map<v3bpos_t, bool>, FARMESH_STEP_MAX> blocks;
-	// Collect the full footprint once; waiting at each radius makes fast movement
-	// continually outrun the outer terrain. All positions use the same grid.
 	farmesh::runFarAll(
 			player_block_pos, draw_control.cell_size_pow, draw_control.farmesh,
 			draw_control.farmesh_quality_pow, 1, cell_each,
 			farmesh::settingToStep(draw_control.farmesh),
-			[this, &draw_control, &blocks, &player_block_pos, &camera_pos, far_range](
-					const v3bpos_t &bpos, const bpos_t &size,
-					const block_step_t &step) -> bool {
-				if (outsideFarRange(bpos, size, draw_control.cell_size_pow, camera_pos,
-							far_range))
-					return false;
-
-				const auto add_size = 1 << (step);
-				int low_priority = 0;
-				for (const auto &add : {
-							 v3bpos_t{0, 0, 0},
-							 v3bpos_t{0, static_cast<bpos_t>(add_size), 0},
-							 v3bpos_t{0, static_cast<bpos_t>(-add_size), 0},
-					 }) {
-					v3bpos_t bpos_new{static_cast<bpos_t>(bpos.X + add.X), add.Y,
-							static_cast<bpos_t>(bpos.Z + add.Z)};
-					bpos_new.Y +=
-							mg->getGroundLevelAtPointStep(
-									v2pos_t{static_cast<pos_t>(
-													(bpos_new.X << MAP_BLOCKP) - 1),
-											static_cast<pos_t>(
-													(bpos_new.Z << MAP_BLOCKP) - 1)},
-									step) >>
-							MAP_BLOCKP;
-					const auto res = farmesh::getFarParams(
-							draw_control, player_block_pos, bpos_new, cell_each);
-					if (!res) {
-						continue;
-					}
-
-					const auto &bpos_correct = res->pos;
-					const auto &step_new = res->step;
-
-					if (step_new >= FARMESH_STEP_MAX)
-						continue;
-					auto [it, inserted] =
-							blocks[step_new].emplace(bpos_correct, low_priority != 0);
-					if (!inserted && !low_priority)
-						it->second = false;
-					++low_priority;
-				}
+			[&](const v3bpos_t &bpos, const bpos_t &size, const block_step_t &step) {
+				if (!outsideFarRange(bpos, size, draw_control.cell_size_pow, camera_pos,
+							far_range) &&
+						step < columns.size())
+					columns[step].push_back(bpos);
 				return farmesh_thread_stop.load();
 			},
 			m_view.get());
-	for (size_t step = 1; step < blocks.size(); ++step)
-		for (const auto &[bpos, low_priority] : blocks[step])
-			makeFarBlock(bpos, step, low_priority);
+
+	// Offer the nearest surface columns first, with one column from every LOD
+	// per round. A long scan of fine columns must not hold up the outer surface.
+	for (size_t step = 0; step < columns.size(); ++step) {
+		const double half = (uint64_t{1} << (step + draw_control.cell_size_pow)) / 2.0;
+		const auto distance = [&](const v3bpos_t &pos) {
+			const double dx = double(pos.X) + half - player_block_pos.X;
+			const double dz = double(pos.Z) + half - player_block_pos.Z;
+			return dx * dx + dz * dz;
+		};
+		std::sort(columns[step].begin(), columns[step].end(),
+				[&](const auto &a, const auto &b) { return distance(a) < distance(b); });
+	}
+	std::array<size_t, FARMESH_STEP_MAX> offsets{};
+	bool remaining = true;
+	while (remaining && !farmesh_thread_stop) {
+		remaining = false;
+		for (size_t step = 0; step < columns.size() && !farmesh_thread_stop; ++step) {
+			auto &offset = offsets[step];
+			if (offset == columns[step].size())
+				continue;
+			remaining = true;
+			const auto &bpos = columns[step][offset++];
+			const auto stride = int64_t{1} << step;
+			const int64_t x0 = int64_t(bpos.X) * MAP_BLOCKSIZE;
+			const int64_t z0 = int64_t(bpos.Z) * MAP_BLOCKSIZE;
+			const auto ground = [&](int64_t x, int64_t z) {
+				return mg->getGroundLevelAtPointStep(
+						v2pos_t(static_cast<pos_t>(x), static_cast<pos_t>(z)), step);
+			};
+			pos_t lowest, highest;
+			const auto cached = m_flat_height_ranges[step].find(bpos);
+			if (earth && cached != m_flat_height_ranges[step].end()) {
+				std::tie(lowest, highest) = cached->second;
+			} else {
+				lowest = highest = earth ? ground(x0, z0) : ground(x0 - 1, z0 - 1);
+				if (earth && step) {
+					const auto samples = MAP_BLOCKSIZE << draw_control.cell_size_pow;
+					for (int z = 0; z < samples; ++z)
+						for (int x = 0; x < samples; ++x) {
+							const auto height = ground(x0 + x * stride, z0 + z * stride);
+							lowest = std::min(lowest, height);
+							highest = std::max(highest, height);
+						}
+				}
+			}
+			if (earth)
+				next_ranges[step].emplace(bpos, std::make_pair(lowest, highest));
+			const auto add = [&](int64_t y, bool low_priority) {
+				if (y < std::numeric_limits<bpos_t>::min() ||
+						y > std::numeric_limits<bpos_t>::max())
+					return;
+				const auto res = farmesh::getFarParams(draw_control, player_block_pos,
+						v3bpos_t(bpos.X, static_cast<bpos_t>(y), bpos.Z), cell_each);
+				if (!res || !res->step || res->step >= FARMESH_STEP_MAX)
+					return;
+				auto [it, inserted] = blocks[res->step].emplace(res->pos, low_priority);
+				if (inserted || (it->second && !low_priority)) {
+					it->second = low_priority;
+					makeFarBlock(res->pos, res->step, low_priority);
+				}
+			};
+			const int64_t low = (int64_t(lowest) >> MAP_BLOCKP);
+			const int64_t high = (int64_t(highest) >> MAP_BLOCKP);
+			// Cover every vertical owner intersecting the sampled surface, plus one
+			// adjacent storage block on either side for structures and boundaries.
+			for (auto y = low; y < high; y += stride)
+				add(y, false);
+			add(high, false);
+			add(low - stride, true);
+			add(high + stride, true);
+			if (earth && lowest < mg->water_level)
+				add(int64_t(mg->water_level) >> MAP_BLOCKP, false);
+		}
+	}
+	m_flat_height_ranges.swap(next_ranges);
 	return 0;
 }
 
@@ -1150,5 +1204,6 @@ void FarMesh::restart()
 		m_queue_paused = false;
 	}
 	m_grid_scanned = m_grid_ready = false;
+	m_flat_height_ranges = {};
 	want_reset = true;
 }
