@@ -22,6 +22,9 @@
 #include "client/tile.h"
 
 #include <mt_opengl.h>
+// fm:
+#include <deque>
+// ===
 
 /*
 	A cache from shader name to shader path
@@ -429,7 +432,10 @@ private:
 
 	// A shader id is index in this array.
 	// The first position contains a dummy shader.
-	std::vector<ShaderInfo> m_shaderinfo_cache;
+	// fm: Keep references valid when the main thread appends shaders while
+	// mesh generation threads read existing shader materials.
+	std::deque<ShaderInfo> m_shaderinfo_cache;
+	// ===
 	// The former container is behind this mutex
 	std::mutex m_shaderinfo_cache_mutex;
 

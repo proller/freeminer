@@ -3,11 +3,16 @@
 #include "mapgen/earth/arnis-cpp/src/element_processing/attractions.h"
 #include "mapgen/earth/arnis-cpp/src/decals/pictograms.h"
 #include "mapgen/earth/arnis-cpp/src/floodfill_cache.h"
+#include "mapgen/earth/arnis-cpp/src/assets_root.h"
 #include "mapgen/earth/arnis_world_editor.h"
+#include "mapgen/earth/fm_ride_map.h"
 
+#include <array>
+#include <filesystem>
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -36,6 +41,8 @@ public:
 		TEST(testDropTowerNameHintsRespectWordBoundaries);
 		TEST(testRidesInsideAnotherBuildingAreLeftToIt);
 		TEST(testObservationWheelThresholdMatchesRust);
+		TEST(testRideFinishKeepsFunctionsAndConsumesUniqueAssetsTogether);
+		TEST(testRideRuntimeAssetsAreBundled);
 	}
 
 	void testRideBuildingsAndHalls()
@@ -160,6 +167,50 @@ public:
 		UASSERT(arnis::attractions::is_observation_wheel(96.0, 0.0, 0.5));
 		UASSERT(arnis::attractions::is_observation_wheel(std::nullopt, 92.0, 1.0));
 		UASSERT(!arnis::attractions::is_observation_wheel(std::nullopt, 88.0, 1.0));
+	}
+
+	void testRideFinishKeepsFunctionsAndConsumesUniqueAssetsTogether()
+	{
+		arnis::fm::RideMap rides({0, 0, 10, 10});
+		arnis::fm::Ride first;
+		first.assets = {{"assets/arnis/items/z.json", {1}},
+				{"assets/arnis/models/shared.geo.json", {2, 3}}};
+		arnis::fm::Ride second;
+		second.assets = {{"assets/arnis/models/shared.geo.json", {9}},
+				{"assets/arnis/items/a.json", {4}}};
+		UASSERT(rides.insert(0, 1, std::move(first)));
+		UASSERT(rides.insert(0, 2, std::move(second)));
+		const auto finished = rides.finish();
+		UASSERT(finished.rides.size() == 2);
+		UASSERT(finished.assets.size() == 3);
+		UASSERT(finished.assets[0].first == "assets/arnis/items/a.json");
+		UASSERT(finished.assets[1].first == "assets/arnis/items/z.json");
+		UASSERT(finished.assets[2].first == "assets/arnis/models/shared.geo.json");
+		UASSERT(finished.assets[2].second == std::vector<std::uint8_t>({2, 3}));
+		UASSERT(rides.snapshot().empty());
+	}
+
+	void testRideRuntimeAssetsAreBundled()
+	{
+		constexpr std::array<std::string_view, 14> paths{
+				"data/arnis/advancement/rides/board.json",
+				"data/arnis/function/rides/board.mcfunction",
+				"data/arnis/function/rides/box.mcfunction",
+				"data/arnis/function/rides/click.mcfunction",
+				"data/arnis/function/rides/fall.mcfunction",
+				"data/arnis/function/rides/hint.mcfunction",
+				"data/arnis/function/rides/load.mcfunction",
+				"data/arnis/function/rides/mount.mcfunction",
+				"data/arnis/function/rides/move.mcfunction",
+				"data/arnis/function/rides/rotate.mcfunction",
+				"data/arnis/function/rides/rider.mcfunction",
+				"data/arnis/function/rides/sample.mcfunction",
+				"data/arnis/function/rides/sweep.mcfunction",
+				"data/arnis/function/rides/tick.mcfunction"};
+		for (const auto path : paths)
+			UASSERT(std::filesystem::is_regular_file(arnis::assets::path(
+					std::filesystem::path("minecraft/datapack_extras") /
+					std::filesystem::path(path))));
 	}
 };
 
