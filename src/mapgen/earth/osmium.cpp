@@ -1444,6 +1444,7 @@ arnis::Args earth_arnis_args()
 	read_bool("zombie_outbreak", arnis.zombie_outbreak);
 	read_bool("moving_vehicles", arnis.moving_vehicles);
 	read_bool("moving_cars", arnis.moving_cars);
+	read_bool("police_chase", arnis.police_chase);
 	read_bool("pedestrians", arnis.pedestrians);
 	read_bool("rides", arnis.rides);
 	read_bool("rocks", arnis.scatter.rocks);
@@ -1470,6 +1471,7 @@ arnis::Args earth_arnis_args()
 	}
 	read_bool("benchmark", arnis.benchmark);
 	read_bool("debug", arnis.debug);
+	read_bool("world_border", arnis.world_border);
 	if (arnis.vanilla_height) {
 		std::string disable_height_setting;
 		if (!get_setting("disable_height_limit", disable_height_setting))

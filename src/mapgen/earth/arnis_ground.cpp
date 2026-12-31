@@ -148,10 +148,40 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 			}
 			for (const auto &model : building_values::entry_drawings_in(osm,
 						 assets::path("building_entries.json"), rotation, &entries_area,
-						 entry_pin, pin_unknown_squares))
-				hints.tall_models.push_back({model.lat, model.lon,
-						static_cast<double>(model.size[1] - model.origin[1] +
-											(model.levelled ? max_levelled_spread : 0))});
+						 entry_pin, pin_unknown_squares)) {
+				// Rust models_3d::entries::tall_models_in filters drawings that
+				// cannot fit in this world's vertical range before reserving terrain
+				// headroom. Auto-height runs may use the tall pack even though the
+				// current dimension is still vanilla; account for that here too.
+				const bool extended = args.disable_height_limit || automatic_height;
+				const int min_y =
+						extended && args.java()
+								? existing_java_tall_range(args)
+										  .value_or(world_utils::TALL_DATAPACK_FULL_RANGE)
+										  .first
+								: world_editor::DEFAULT_MIN_Y;
+				const int max_y = args.hytale ? HYTALE_MAX_Y
+								  : (!extended || args.luanti)
+										  ? world_editor::DEFAULT_MAX_Y
+								  : args.bedrock ? 511
+												 : extended_max_y_for(args);
+				const int min_ground = min_y >= world_editor::DEFAULT_MIN_Y
+											   ? args.ground_level
+											   : min_y + 2;
+				const int drawing_height = model.size[1] - model.origin[1];
+				const int room = max_y - min_ground;
+				const int over = drawing_height - room;
+				constexpr int most_cut = 16;
+				const bool has_room =
+						over <= 0 ||
+						(over <= most_cut && over * 100 <= drawing_height * 5);
+				if (has_room) {
+					hints.tall_models.push_back({model.lat, model.lon,
+							static_cast<double>(
+									drawing_height +
+									(model.levelled ? max_levelled_spread : 0))});
+				}
+			}
 		}
 	}
 	// Rust only lets generated structures affect height fitting when the run
@@ -1557,7 +1587,9 @@ void Ground::apply_osm_land_override(const std::vector<ProcessedElement> &elemen
 		return;
 	const auto [world_width, world_height] = world_dims();
 	land_cover::apply_osm_land_override(*land_cover, world_width, world_height, elements,
-			bbox, scale, channel_width_cap, roads_at_grade);
+			bbox, scale, channel_width_cap, roads_at_grade,
+			elevation_grid.empty() ? nullptr : &elevation_grid,
+			elevation_blocks_per_meter);
 }
 void Ground::mark_beaches()
 {
