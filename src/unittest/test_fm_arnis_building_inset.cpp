@@ -39,6 +39,7 @@ public:
 	{
 		TEST(testFreeStandingWallsStepInUnderEaves);
 		TEST(testPartyWallStaysOnTheSharedLine);
+		TEST(testPorchEdgeStepsInTwoBlocks);
 	}
 
 	void testFreeStandingWallsStepInUnderEaves()
@@ -86,6 +87,26 @@ public:
 					"party wall inset vertex %zu is (%d,%d), expected (%d,%d)", i,
 					inset->nodes[i].x, inset->nodes[i].z, expected[i].first,
 					expected[i].second);
+	}
+
+	void testPorchEdgeStepsInTwoBlocks()
+	{
+		const auto nodes = rectangle(10, 10, 30, 26);
+		const auto cells = fill(nodes);
+		XZBBox bounds(0, 0, 40, 40);
+		arnis::CoordinateBitmap footprints(bounds);
+		for (const auto &[x, z] : cells)
+			footprints.set(x, z);
+		const std::vector<bool> porch{true, false, false, false};
+		const auto inset =
+				arnis::building_inset::porch_inset(nodes, cells, footprints, porch);
+		UASSERT(inset.has_value());
+		UASSERT(inset->nodes.size() == 5);
+		UASSERT(inset->nodes[0].x == 11 && inset->nodes[0].z == 12);
+		UASSERT(inset->nodes[1].x == 29 && inset->nodes[1].z == 12);
+		UASSERT(inset->nodes[2].x == 29 && inset->nodes[2].z == 25);
+		UASSERT(inset->nodes[3].x == 11 && inset->nodes[3].z == 25);
+		UASSERT(!inset->strip.empty());
 	}
 };
 
