@@ -478,6 +478,7 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.traffic_signal_index = traffic_signal_index;
 	worker.car_network = car_network;
 	worker.train_network = train_network;
+	worker.ride_map = ride_map;
 	worker.replaced_doors = replaced_doors;
 	// fm: Keep the same rail plan across generation workers.
 	worker.native_rail_network = native_rail_network;
@@ -517,6 +518,7 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.station_tree_clearance = station_tree_clearance;
 	worker.station_track_beds = station_track_beds;
 	worker.station_surface_levels = station_surface_levels;
+	worker.road_surface_overrides = road_surface_overrides;
 	worker.station_tunnel_pins = station_tunnel_pins;
 	worker.fuel_index = fuel_index;
 	worker.playground_clutter = playground_clutter;
@@ -1910,6 +1912,10 @@ bool WorldEditor::is_mapped_water(int x, int z) const
 bool WorldEditor::water_at(int x, int z) const
 {
 	return (water_areas && water_areas->contains(x, z)) || is_mapped_water(x, z);
+}
+bool WorldEditor::in_water_polygon(int x, int z) const
+{
+	return water_areas && water_areas->contains(x, z);
 }
 bool WorldEditor::at_skylight(int x, int z) const
 {

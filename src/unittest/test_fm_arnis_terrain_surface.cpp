@@ -209,7 +209,7 @@ public:
 		UASSERT(edge0 == 0 && edge1 == 0);
 
 		const auto ramp = [](int x, int y) { return 3.0 * x - 2.0 * y + 7.0; };
-		for (const auto [x, y] :
+		for (const auto &[x, y] :
 				{std::pair{3.2, 4.7}, std::pair{100.01, 0.99}, std::pair{-5.5, 2.25}}) {
 			UASSERT(std::abs(sample_pixels(x, y, true, ramp) -
 							 sample_pixels(x, y, false, ramp)) < 1e-9);

@@ -25,6 +25,8 @@ if(USE_OSMIUM)
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_bridge_towers.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_golden_gate.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_bedrock_models.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_model_cache.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_entry_turn.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_aerialways.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_attractions.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_biome.cpp
@@ -52,6 +54,7 @@ if(USE_OSMIUM)
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_shapes.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_roof_layers.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_shoreline.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_skylights.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_swimming_pools.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_terrain_surface.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/test_fm_arnis_traffic_lights.cpp

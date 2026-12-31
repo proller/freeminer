@@ -600,7 +600,7 @@ void TestFmWorldMerge::testEnclosedFarDetail(IGameDef *gamedef, bool aggressive)
 	block->setGenerated(true);
 	const v3pos_t lamp(4, 4, 4);
 
-	for (const auto [opening, width] : {std::pair{t_CONTENT_STONE, 1},
+	for (const auto &[opening, width] : {std::pair{t_CONTENT_STONE, 1},
 				 std::pair{content_t(CONTENT_AIR), 1}, std::pair{t_CONTENT_WATER, 1},
 				 std::pair{content_t(CONTENT_IGNORE), 1},
 				 std::pair{content_t(CONTENT_AIR), 2}}) {

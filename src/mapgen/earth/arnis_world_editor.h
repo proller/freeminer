@@ -29,6 +29,7 @@
 #include "arnis-cpp/src/args.h"
 #include "arnis-cpp/src/bedrock_addon.h"
 #include "arnis-cpp/src/fm_drawn_columns.h"
+#include "fm_ride_map.h"
 #include "arnis-cpp/src/water_probe.h"
 #include "arnis-cpp/src/fm_garden_land.h"
 #include "arnis-cpp/src/decals/registry.h"
@@ -177,6 +178,8 @@ struct WorldEditor
 	// Backend-neutral train routes and schedules, shared with tile workers for
 	// consumers that animate or otherwise interpret generated rail services.
 	std::shared_ptr<const trains::TrainRouteNetwork> train_network;
+	// Animated ride plans generated independently from the host's output format.
+	std::shared_ptr<fm::RideMap> ride_map;
 	// Door/entrance nodes removed with landmark-replaced buildings; shared with tile workers.
 	std::shared_ptr<const std::unordered_set<std::uint64_t>> replaced_doors;
 	// Bedrock vehicle behavior/resource-pack descriptors. The host owns how to
@@ -269,6 +272,17 @@ struct WorldEditor
 	void set_walk_probe(std::shared_ptr<water_probe::WalkProbe> probe)
 	{
 		walk_probe = std::move(probe);
+	}
+	void set_ride_map(std::shared_ptr<fm::RideMap> map) { ride_map = std::move(map); }
+	bool rides_enabled() const { return static_cast<bool>(ride_map); }
+	bool ride_in_bounds(int x, int z) const
+	{
+		return ride_map && ride_map->contains(x, z);
+	}
+	void add_ride(std::uint8_t kind, std::uint64_t id, fm::Ride ride) const
+	{
+		if (ride_map)
+			ride_map->insert(kind, id, std::move(ride));
 	}
 	void set_replaced_doors(
 			std::shared_ptr<const std::unordered_set<std::uint64_t>> doors)
@@ -767,7 +781,6 @@ struct WorldEditor
 	// An outline entrance node is rendered by its building facade pass. Keep
 	// its coordinate so the later standalone-door pass cannot stamp another door.
 	std::unordered_set<std::pair<int, int>, XZCellHash> building_doors;
-	std::unordered_set<std::pair<int, int>, XZCellHash> stepped_doors;
 	// Sparse, tile-local road elevations. Keep these separate from the terrain
 	// sample cache so tile results can transfer only their own road surfaces.
 	using RoadSurfaceOverrides = std::unordered_map<std::pair<int, int>, int, XZCellHash>;
@@ -1110,8 +1123,6 @@ struct WorldEditor
 	bool claim_tree_slot(int x, int z) { return claimed_tree_slots.emplace(x, z).second; }
 	void keep_door_way(int x, int z) { door_ways.emplace(x, z); }
 	bool in_door_way(int x, int z) const { return door_ways.contains({x, z}); }
-	void step_door_in(int x, int z) { stepped_doors.emplace(x, z); }
-	bool door_stepped_in(int x, int z) const { return stepped_doors.contains({x, z}); }
 	void claim_building_door(int x, int z) { building_doors.emplace(x, z); }
 	bool building_owns_door(int x, int z) const
 	{
@@ -1512,6 +1523,9 @@ struct WorldEditor
 	bool is_lc_water(int x, int z) const;
 	bool is_mapped_water(int x, int z) const;
 	bool water_at(int x, int z) const;
+	// True only for cells inside an explicit mapped water polygon. Unlike
+	// water_at(), this excludes raster/inland-water hints used for placement.
+	bool in_water_polygon(int x, int z) const;
 	std::optional<Block> forest_floor_at(int x, int z) const;
 	bool is_steep_land(int x, int z) const;
 	bool land_cover_backs_trees(int x, int z) const;

@@ -63,6 +63,7 @@ public:
 		TEST(testGenericSnowBlockDiffersFromSnowLayer);
 		TEST(testBedrockHoppersStartUnlocked);
 		TEST(testNestedBlockPropertyValuesSurviveSectionsAndPalettePacking);
+		TEST(testPalettedSectionsPackRepeatedRowsDirectly);
 		TEST(testVoxeLibreRegisteredFamilies);
 		TEST(testVoxeLibreChestAndBannerMetadata);
 		TEST(testMinecloniaNodes);
@@ -415,6 +416,31 @@ public:
 		UASSERT(packed.palette.size() == 2);
 		UASSERT(packed.palette.front().property_value == first);
 		UASSERT(packed.palette.front().property_value == same);
+	}
+
+	void testPalettedSectionsPackRepeatedRowsDirectly()
+	{
+		using namespace arnis;
+		using namespace arnis::world_editor;
+		const Block first{static_cast<content_t>(300)};
+		const Block second{static_cast<content_t>(301)};
+		SectionToModify section;
+		for (std::size_t i = 0; i < SECTION_VOLUME; ++i)
+			section.storage.set(i, (i & 1) ? second : first);
+		UASSERT(section.storage.paletted());
+
+		const auto packed = pack_palette(section);
+		UASSERT(packed.palette.size() == 2);
+		UASSERT(packed.palette[0].name == "300");
+		UASSERT(packed.palette[1].name == "301");
+		UASSERT(packed.bits_per_block == 4);
+		UASSERT(packed.data.size() == SECTION_VOLUME / 16);
+		std::uint64_t expected = 0;
+		for (std::size_t col = 0; col < 16; ++col)
+			if (col & 1)
+				expected |= std::uint64_t{1} << (col * 4);
+		for (const auto word : packed.data)
+			UASSERT(word == expected);
 	}
 };
 

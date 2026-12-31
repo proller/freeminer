@@ -25,7 +25,7 @@ static bool parseU16(std::string_view value, u16 *result)
 	unsigned int parsed = 0;
 	const auto *begin = value.data();
 	const auto *end = value.data() + value.size();
-	const auto [ptr, ec] = std::from_chars(begin, end, parsed);
+	const auto &[ptr, ec] = std::from_chars(begin, end, parsed);
 	if (ec != std::errc() || ptr != end || parsed > 65535)
 		return false;
 

@@ -43,6 +43,7 @@ public:
 		TEST(testClippedRingPreservesSurvivingNodeIdsAndTags);
 		TEST(testShapeCropAndSpawnHelpers);
 		TEST(testSpawnMustBeInsideSelectedShape);
+		TEST(testCaveDatumMustFitWorldHeight);
 		TEST(testBedrockGenerationCanUseParallelTiles);
 		TEST(testNetworkWaysAreCutAtTheOutline);
 		TEST(testOutlineCutMatchesRustEdgeCases);
@@ -498,6 +499,26 @@ public:
 		UASSERT(arnis::should_use_parallel_tiles(3, false, true));
 		UASSERT(!arnis::should_use_parallel_tiles(3, false));
 		UASSERT(!arnis::should_use_parallel_tiles(2, false, true));
+	}
+
+	void testCaveDatumMustFitWorldHeight()
+	{
+		arnis::Args vanilla;
+		vanilla.caves = true;
+		vanilla.vanilla_height = true;
+		vanilla.cave_datum_y = -80;
+		const auto too_low = vanilla.validation_error();
+		UASSERT(too_low.has_value());
+		UASSERT(too_low->find("inside this world's height, -64 to 319") !=
+				std::string::npos);
+
+		vanilla.cave_datum_y = -64;
+		UASSERT(!vanilla.validation_error().has_value());
+
+		arnis::Args extended;
+		extended.caves = true;
+		extended.cave_datum_y = -2032;
+		UASSERT(!extended.validation_error().has_value());
 	}
 
 	void testRotatingWorldAlsoRotatesOutline()

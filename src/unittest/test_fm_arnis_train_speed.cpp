@@ -33,6 +33,7 @@ public:
 		TEST(testBedrockDataMatchesScheduledRoutesAndRailHeights);
 		TEST(testBedrockMovingVehiclesPassValidation);
 		TEST(testBedrockAircraftPilotData);
+		TEST(testJavaAircraftPilotDatapackData);
 		TEST(testMoonDefaultsPreserveBodyGravity);
 		TEST(testTrainRoutesSplitAtGapsBetweenSelectedAreas);
 		TEST(testSpectatorBoxesFollowTheirOwnCarriage);
@@ -130,6 +131,54 @@ public:
 		UASSERT(frame["fixedGear"].get<bool>());
 		UASSERT(std::abs(ride.height - 2.36) < 1e-6);
 		UASSERT(ride.camera_radius.has_value());
+	}
+
+	void testJavaAircraftPilotDatapackData()
+	{
+		using namespace arnis;
+		using namespace arnis::trains;
+		TrainRouteNetwork network;
+		Route route;
+		route.shape = Shape::Through;
+		route.points = {{10.0, 20.0}, {11.0, 20.0}, {12.0, 20.0}};
+		route.ways = {1, 1, 1};
+		route.surface_y = {64.0, 64.0, 64.0};
+		route.air = Air{{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f},
+				{true, true, true}};
+		Service service;
+		service.coaches.emplace_back(train_bodies::Plane{
+				arnis::element_processing::plane_bodies::Airframe::Light});
+		service.offsets = {0.0};
+		service.timetable = {0, 500, 1000};
+		service.trains.push_back(
+				{0, arnis::element_processing::plane_bodies::liveries(
+							arnis::element_processing::plane_bodies::Airframe::Light)
+								.front()});
+		network.add_aircraft({{std::move(route), {std::move(service)}}});
+		const auto files = network.datapack_functions(
+				[](std::uint64_t, int, int) -> std::optional<int> {
+					return std::nullopt;
+				});
+		const auto find = [&](std::string_view suffix) -> const std::string * {
+			const auto it = std::find_if(files.begin(), files.end(),
+					[&](const auto &file) { return file.first.ends_with(suffix); });
+			return it == files.end() ? nullptr : &it->second;
+		};
+		const auto *commands = find("trains/network.mcfunction");
+		UASSERT(commands != nullptr);
+		UASSERT(commands->find("storage arnis:flight p0 set value") != std::string::npos);
+		UASSERT(commands->find("scoreboard players set #planes arnis.train 1") !=
+				std::string::npos);
+		UASSERT(commands->find("storage arnis:flight roll set value") !=
+				std::string::npos);
+		const auto *train = find("trains/t/0_0.mcfunction");
+		UASSERT(train != nullptr);
+		UASSERT(train->find("function arnis:trains/air") != std::string::npos);
+		UASSERT(train->find("scoreboard players set #f0 arnis.train 2") !=
+				std::string::npos);
+		const auto *predicate = find("predicate/flight/inside.json");
+		UASSERT(predicate != nullptr);
+		UASSERT(predicate->find("minecraft:location_check") != std::string::npos);
 	}
 
 	void testMoonDefaultsPreserveBodyGravity()

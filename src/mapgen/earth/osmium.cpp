@@ -81,7 +81,6 @@
 #include "arnis-cpp/src/water_detail.h"
 #include "arnis-cpp/src/models_3d/wikidata/prescan.h"
 #include "arnis-cpp/src/models_3d/wikidata/wikidata_index.h"
-#include "arnis-cpp/src/models_3d/three_dmr/prescan.h"
 #include "arnis-cpp/src/unicode_text.h"
 
 #if 0
@@ -313,7 +312,7 @@ void write_whole_line(arnis::tags_t &tags, const std::vector<arnis::ProcessedNod
 bool needs_model_footprint(const arnis::tags_t &tags)
 {
 	return tags.contains("building") || tags.contains("building:part") ||
-		   tags.contains("3dmr") || tags.contains("wikidata");
+		   tags.contains("wikidata");
 }
 
 std::optional<std::string> model_outline_text(
@@ -385,8 +384,6 @@ std::optional<std::pair<std::string, std::string>> model_outline_tag(
 
 bool model_may_replace(const arnis::tags_t &tags)
 {
-	if (tags.contains("3dmr"))
-		return true;
 	const auto found = tags.find("wikidata");
 	if (found == tags.end())
 		return false;
@@ -1205,6 +1202,7 @@ arnis::Args earth_arnis_args()
 	// available across chunk-generation threads without per-thread downloads.
 	arnis.canopy_height = true;
 	arnis.pedestrians = true;
+	// Animated lifts and attractions are opt-in, like the Rust CLI's --rides.
 
 	const ::arnis::Args freeminer_defaults = arnis;
 
@@ -1447,6 +1445,7 @@ arnis::Args earth_arnis_args()
 	read_bool("moving_vehicles", arnis.moving_vehicles);
 	read_bool("moving_cars", arnis.moving_cars);
 	read_bool("pedestrians", arnis.pedestrians);
+	read_bool("rides", arnis.rides);
 	read_bool("rocks", arnis.scatter.rocks);
 	read_double("rock_density", arnis.scatter.rock_density);
 	read_bool("bushes", arnis.scatter.bushes);
@@ -1885,8 +1884,7 @@ pos_t earth_authored_height_margin(const std::vector<arnis::ProcessedElement> &e
 			const auto found = tags.find(key);
 			return found != tags.end() && !found->second.empty();
 		};
-		if (has_model_tag("wikidata") || has_model_tag("3dmr") ||
-				has_model_tag("ref:3dmr") || has_model_tag("model") ||
+		if (has_model_tag("wikidata") || has_model_tag("model") ||
 				has_model_tag("model:uri"))
 			max_height = std::max(max_height, 640.0);
 
@@ -2660,14 +2658,10 @@ public:
 			std::call_once(chunk->elements_once, [&]() {
 				constexpr int extra = MAP_BLOCKSIZE * 2;
 				const auto args = earth_osmium_detail::earth_arnis_args();
-				// Keep complete mapped geometry for either model provider. The
-				// placement anchor and raw footprint must not shift when a feature
-				// crosses chunk boundaries; 3DMR models can extend farther than the
-				// Wikidata voxelizer's maximum footprint.
+				// Keep complete mapped geometry around Wikidata model placements so
+				// anchors and raw footprints do not shift between chunk views.
 				const double model_halo =
-						std::max(static_cast<double>(
-										 arnis::models_3d::wikidata::MAX_XZ_EXTENT_M),
-								arnis::models_3d::three_dmr::ASSUMED_HALF_EXTENT_M) *
+						static_cast<double>(arnis::models_3d::wikidata::MAX_XZ_EXTENT_M) *
 						args.scale;
 				const XZBBox context_bbox(mg->node_min.X - extra, mg->node_min.Z - extra,
 						mg->node_max.X + extra, mg->node_max.Z + extra);
@@ -2687,8 +2681,7 @@ public:
 						indexed_wikidata = arnis::models_3d::lookup_wikidata(
 								std::string(value.substr(begin, end - begin)));
 					}
-					const bool model =
-							args.use_3d && (tags.contains("3dmr") || indexed_wikidata);
+					const bool model = args.use_3d && indexed_wikidata;
 					const auto &bounds = cached.element_bounds[i];
 					const bool model_intersects =
 							model && bounds.valid &&

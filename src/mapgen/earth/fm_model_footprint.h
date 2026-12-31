@@ -1,6 +1,7 @@
 #pragma once
 
 #include "arnis_types.h"
+#include "arnis-cpp/src/element_processing/way_segments.h"
 
 #include <algorithm>
 #include <array>
@@ -149,11 +150,12 @@ inline std::optional<Rings> element_rings(const ProcessedElement &element)
 		auto outer = parse_rings(whole.substr(0, split));
 		if (!outer)
 			return std::nullopt;
-		Rings result{std::move(*outer), {}};
-		if (split != std::string_view::npos)
-			if (auto inner = parse_rings(whole.substr(split + 1)))
-				result.inner = std::move(*inner);
-		return result;
+		if (split == std::string_view::npos)
+			return Rings{std::move(*outer), {}};
+		auto inner = parse_rings(whole.substr(split + 1));
+		if (!inner)
+			return std::nullopt;
+		return Rings{std::move(*outer), std::move(*inner)};
 	}
 	// Like Rust's rings_of: once the parser supplied a whole-element footprint,
 	// an absent outline means the source geometry is not known whole enough to
@@ -174,23 +176,43 @@ inline std::optional<Rings> element_rings(const ProcessedElement &element)
 			ring.emplace_back(node.x, node.z);
 		result.outer.push_back(std::move(ring));
 	} else if (element.is_relation()) {
+		std::vector<std::vector<ProcessedNode>> outer_ways, inner_ways;
 		for (const auto &member : element.as_relation().members) {
-			if (!member.way || member.way->nodes.size() < 4 ||
-					member.role == ProcessedMemberRole::Part)
+			if (!member.way)
 				continue;
-			const auto &nodes = member.way->nodes;
-			const auto &first = nodes.front(), &last = nodes.back();
-			if (first.id != last.id &&
-					(std::abs(first.x - last.x) > 1 || std::abs(first.z - last.z) > 1))
-				continue;
-			Ring ring;
-			for (const auto &node : nodes)
-				ring.emplace_back(node.x, node.z);
-			if (member.role == ProcessedMemberRole::Inner)
-				result.inner.push_back(std::move(ring));
-			else
-				result.outer.push_back(std::move(ring));
+			if (member.role == ProcessedMemberRole::Outer)
+				outer_ways.push_back(member.way->nodes);
+			else if (member.role == ProcessedMemberRole::Inner)
+				inner_ways.push_back(member.way->nodes);
 		}
+		const auto close = [](std::vector<std::vector<ProcessedNode>> ways)
+				-> std::optional<std::vector<Ring>> {
+			merge_way_segments(ways);
+			if (ways.empty())
+				return std::nullopt;
+			std::vector<Ring> rings;
+			rings.reserve(ways.size());
+			for (const auto &nodes : ways) {
+				if (nodes.size() < 4)
+					return std::nullopt;
+				const auto &first = nodes.front(), &last = nodes.back();
+				if (first.id != last.id && (std::abs(first.x - last.x) > 1 ||
+												   std::abs(first.z - last.z) > 1))
+					return std::nullopt;
+				Ring ring;
+				ring.reserve(nodes.size());
+				for (const auto &node : nodes)
+					ring.emplace_back(node.x, node.z);
+				rings.push_back(std::move(ring));
+			}
+			return rings;
+		};
+		const auto outer = close(std::move(outer_ways));
+		if (!outer)
+			return std::nullopt;
+		result.outer = *outer;
+		if (const auto inner = close(std::move(inner_ways)))
+			result.inner = *inner;
 	}
 	return result.outer.empty() ? std::nullopt : std::optional<Rings>(std::move(result));
 }
@@ -322,6 +344,15 @@ inline std::optional<Area> element_area(const ProcessedElement &element)
 {
 	const auto rings = element_rings(element);
 	return rings ? Area::of(*rings) : std::nullopt;
+}
+
+// A model owns the whole mapped outline, including an inner courtyard.  Keep
+// this separate from element_area(), which describes the actual ground area
+// and subtracts holes when deciding whether another footprint overlaps it.
+inline std::optional<Area> element_outer_area(const ProcessedElement &element)
+{
+	const auto rings = element_rings(element);
+	return rings ? Area::of(Rings{rings->outer, {}}) : std::nullopt;
 }
 } // namespace model_footprint
 
