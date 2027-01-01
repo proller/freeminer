@@ -292,7 +292,7 @@ local function simple_deepcopy(tbl)
     end
     return res
 end
-local function move_player_to_geo(player, data, smooth)
+local function move_player_to_geo(player, data, smooth, duration)
     if data.lat and data.lon then
         -- Make a copy of the data to avoid modifying cached data in-place
         local geo_data = simple_deepcopy(data)
@@ -339,7 +339,7 @@ local function move_player_to_geo(player, data, smooth)
         end
 
         if smooth then
-            smooth_move_player(player, pos, max_h)
+            smooth_move_player(player, pos, max_h, duration)
         else
             player:set_pos(pos)
         end
@@ -1074,7 +1074,7 @@ local function get_api_url_for_name(name)
     return base:format(urlencode(name))
 end
 
-local function move_to_city(player, name)
+local function move_to_city(player, name, duration)
     if not name then
         return nil
     end
@@ -1086,7 +1086,7 @@ local function move_to_city(player, name)
     -- Check cache
     local cached = not is_iss and cache_get(name)
     if cached and cached[1] then
-        move_player_to_geo(player, cached[1], 1)
+        move_player_to_geo(player, cached[1], 1, duration)
         return nil
     end
 
@@ -1133,7 +1133,7 @@ local function move_to_city(player, name)
                 lon = data.longitude,
                 altitude = data.altitude * 1000,
                 display_name = "ISS",
-            }, 1)
+            }, 1, duration)
         end
         if not result or not result.succeeded then
             local err = (result and result.error) and result.error or "unknown error"
@@ -1143,7 +1143,7 @@ local function move_to_city(player, name)
                 print("nominatim fail", tostring(err), "using local city", key)
                 local current_player = core.get_player_by_name(pname)
                 if current_player then
-                    return move_player_to_geo(current_player, city, 1)
+                    return move_player_to_geo(current_player, city, 1, duration)
                 end
                 return
             end
@@ -1162,7 +1162,7 @@ local function move_to_city(player, name)
         -- Store in cache (even errors are stored to avoid hammering API; store raw response table)
         cache_set(name, data)
 
-        return move_player_to_geo(player, data[1], 1)
+        return move_player_to_geo(player, data[1], 1, duration)
     end)
     return nil
 end
@@ -1177,8 +1177,9 @@ end
 
 if core.is_creative_enabled("") then
     core.register_chatcommand("geo", {
-        params = "<city | iss | lat,lon | x,y,z>",
-        description = "Teleport to geo, city, lat,lon or integer world coordinates x,y,z",
+        params = "<city | iss | lat,lon | x,y,z> [<seconds>s]",
+        description = "Teleport to geo, city, lat,lon or integer world coordinates x,y,z; " ..
+            "a trailing <seconds>s argument sets the travel time",
         privs = {teleport = true},
         func = function(name, param)
             local player = core.get_player_by_name(name)
@@ -1188,6 +1189,18 @@ if core.is_creative_enabled("") then
 
         print("/geo ", name, param)
 
+        -- A trailing <number>s argument sets the travel time, e.g. "/geo berlin 60s".
+        -- Anything without the trailing "s" remains part of the address.
+        local travel_time
+        local address, seconds = param:match("^(.-)%s*[,%s](%d+)s%s*$")
+        if address then
+            address = string.trim(address)
+            if address ~= "" then
+                param = address
+                travel_time = tonumber(seconds)
+            end
+        end
+
         -- Three comma-separated integers are direct world coordinates.
         local x, y, z = param:match("^%s*([+-]?%d+)%s*,%s*([+-]?%d+)%s*,%s*([+-]?%d+)%s*$")
         if x then
@@ -1195,7 +1208,7 @@ if core.is_creative_enabled("") then
                 x = tonumber(x),
                 y = tonumber(y),
                 z = tonumber(z),
-            }, max_h)
+            }, max_h, travel_time)
             return true, ""
         end
 
@@ -1225,7 +1238,7 @@ if core.is_creative_enabled("") then
         end
 
         if not data then
-            local cityref = move_to_city(player, table.concat(params, " ", 1))
+            local cityref = move_to_city(player, table.concat(params, " ", 1), travel_time)
             if cityref then
                 data = {
                     lat = cityref.lat,
@@ -1241,7 +1254,7 @@ if core.is_creative_enabled("") then
             return false, "Invalid lat/lon or unknown city"
         end
 
-            move_player_to_geo(player, data, 1)
+            move_player_to_geo(player, data, 1, travel_time)
             return true, ""
         end,
     })
