@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "mapgen/earth/arnis-cpp/src/element_processing/cars.h"
+#include "mapgen/earth/arnis-cpp/src/element_processing/fm_driving.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/fm_police.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/fm_skylights.h"
 #include "mapgen/earth/arnis-cpp/src/floodfill_cache.h"
@@ -171,6 +172,7 @@ public:
 		TEST(testJavaPolicePlayerStateFunctionsMatchRust);
 		TEST(testJavaPoliceCaptureAndSpawnFunctionsMatchRust);
 		TEST(testCarNetworkExportsReversibleRoadLanes);
+		TEST(testCarRuntimeBlockTagsMatchRust);
 		TEST(testBedrockPoliceRulesMatchRustShape);
 		TEST(testJavaPoliceGeometryMatchesRust);
 		TEST(testCarNetworkBuildsBackendNeutralPoliceSetup);
@@ -249,7 +251,9 @@ public:
 	void testJavaPoliceRefugeFunctionMatchesRust()
 	{
 		using namespace arnis::element_processing::fm_police;
-		UASSERT(refuge_function({}).find("The police took the car") != std::string::npos);
+		const auto empty = refuge_function({});
+		UASSERT(empty.find("# Nowhere to bring the player") == 0);
+		UASSERT(empty.find("Pursuit ended") != std::string::npos);
 		const std::vector<RoadRefuge> refuges{{{12.0, 65.0, -8.0}, Refuge::Station},
 				{{-1.25, 70.0, 4.5}, Refuge::Spawn}};
 		const auto text = refuge_function(refuges);
@@ -349,7 +353,10 @@ public:
 		UASSERT(functions.size() == 12);
 		const auto caught = find("caught");
 		UASSERT(caught);
-		UASSERT(caught->find("distance=..16") != std::string::npos);
+		UASSERT(caught->find("unless score #pview arnis.car matches 2..") !=
+				std::string::npos);
+		UASSERT(caught->find("if score #pview arnis.car matches 3") != std::string::npos);
+		UASSERT(caught->find("distance=..16") == std::string::npos);
 		UASSERT(caught->find("arnis.bust matches 6..") != std::string::npos);
 		const auto busted = find("busted");
 		UASSERT(busted && busted->find("arnis.wcool 20") != std::string::npos);
@@ -394,6 +401,19 @@ public:
 		UASSERT(roads.rev[0] == std::optional<std::size_t>(1));
 		UASSERT(roads.rev[1] == std::optional<std::size_t>(0));
 		UASSERT(roads.len[0] > 0);
+	}
+
+	void testCarRuntimeBlockTagsMatchRust()
+	{
+		const auto files = arnis::element_processing::fm_driving::block_tags();
+		UASSERT(files.size() == 2);
+		UASSERT(files[0].first == "data/arnis/tags/block/car_pass.json");
+		UASSERT(files[0].second.find("#minecraft:replaceable") != std::string::npos);
+		UASSERT(files[0].second.find("minecraft:lily_pad") != std::string::npos);
+		UASSERT(files[0].second.find("\"required\":false") != std::string::npos);
+		UASSERT(files[1].first == "data/arnis/tags/block/car_wall.json");
+		UASSERT(files[1].second.find("#minecraft:fences") != std::string::npos);
+		UASSERT(files[1].second.find("minecraft:lightning_rod") != std::string::npos);
 	}
 
 	void testBedrockPoliceRulesMatchRustShape()

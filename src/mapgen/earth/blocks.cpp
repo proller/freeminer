@@ -650,6 +650,7 @@ Block REDSTONE_WALL_TORCH;
 Block RED_NETHER_BRICK_SLAB;
 Block NETHER_BRICK_SLAB;
 Block POLISHED_GRANITE_SLAB;
+Block POLISHED_TUFF_SLAB;
 Block WAXED_OXIDIZED_CUT_COPPER_SLAB;
 Block SANDSTONE_WALL;
 Block SMOOTH_QUARTZ_SLAB;
@@ -2489,6 +2490,9 @@ void init(MapgenEarth *mg)
 			{"mcl_campfires:campfire", "mcl_campfires:campfire_lit", "default:torch"});
 	POLISHED_ANDESITE_SLAB = g("polished_andesite_slab",
 			{"mcl_stairs:slab_polished_andesite", "stairs:slab_stone", "default:stone"});
+	POLISHED_TUFF_SLAB = g("polished_tuff_slab",
+			{"mcl_stairs:slab_polished_tuff", "stairs:slab_stonebrick",
+					"default:stonebrick"});
 	POLISHED_BLACKSTONE_BUTTON = g("polished_blackstone_button",
 			{"mcl_buttons:polished_blackstone_button_off", "mesecons_button:button_off",
 					"default:obsidianbrick"});
