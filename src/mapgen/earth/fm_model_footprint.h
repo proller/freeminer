@@ -1,6 +1,7 @@
 #pragma once
 
 #include "arnis_types.h"
+#include "arnis-cpp/src/bresenham.h"
 #include "arnis-cpp/src/element_processing/way_segments.h"
 
 #include <algorithm>
@@ -8,10 +9,12 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <set>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -353,6 +356,204 @@ inline std::optional<Area> element_outer_area(const ProcessedElement &element)
 {
 	const auto rings = element_rings(element);
 	return rings ? Area::of(Rings{rings->outer, {}}) : std::nullopt;
+}
+
+// Match the walls an existing building keeps where a schematic drawing covers it.
+// Rings are kept separately here: a drawing can cover one wall run while leaving
+// another run of the same building untouched.
+namespace detail
+{
+struct Standing
+{
+	std::vector<std::vector<std::pair<int, int>>> rings;
+	std::set<std::pair<int, int>> walls;
+	Area area;
+
+	static std::optional<Standing> of(const ProcessedElement &element)
+	{
+		const auto geometry = element_rings(element);
+		if (!geometry)
+			return std::nullopt;
+		auto area = Area::of(*geometry);
+		if (!area)
+			return std::nullopt;
+		Standing out;
+		out.area = std::move(*area);
+		for (const auto *ring_set : {&geometry->outer, &geometry->inner}) {
+			for (const auto &ring : *ring_set) {
+				std::vector<std::pair<int, int>> columns;
+				for (std::size_t i = 0; i < ring.size(); ++i) {
+					const auto &a = ring[i];
+					const auto &b = ring[(i + 1) % ring.size()];
+					auto line = bresenham::bresenham_line(static_cast<int>(a.first), 0,
+							static_cast<int>(a.second), static_cast<int>(b.first), 0,
+							static_cast<int>(b.second));
+					if (!line.empty())
+						line.pop_back();
+					for (const auto &[x, unused_y, z] : line) {
+						(void)unused_y;
+						columns.emplace_back(x, z);
+					}
+				}
+				out.walls.insert(columns.begin(), columns.end());
+				out.rings.push_back(std::move(columns));
+			}
+		}
+		return out;
+	}
+
+	bool holds(const std::pair<int, int> &at) const
+	{
+		return walls.contains(at) || area.holds(at.first + 0.5, at.second);
+	}
+};
+
+constexpr std::array<std::pair<int, int>, 4> SIDES{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+
+template <typename Off>
+void mend(std::vector<bool> &kept, Off &&off)
+{
+	std::vector<std::size_t> standing;
+	for (std::size_t i = 0; i < kept.size(); ++i)
+		if (kept[i])
+			standing.push_back(i);
+	for (std::size_t i = 1; i < standing.size(); ++i) {
+		const auto from = standing[i - 1] + 1;
+		const auto to = standing[i];
+		bool has_off = false;
+		for (std::size_t index = from; index < to; ++index)
+			has_off |= off(index);
+		if (to - from <= 7 && !has_off)
+			std::fill(kept.begin() + from, kept.begin() + to, true);
+	}
+	for (std::size_t start = 0; start < kept.size();) {
+		std::size_t end = start + 1;
+		while (end < kept.size() && kept[end] == kept[start])
+			++end;
+		if (kept[start] && end - start < 3)
+			std::fill(kept.begin() + start, kept.begin() + end, false);
+		start = end;
+	}
+}
+} // namespace detail
+
+template <typename Drawn, typename Cleared>
+inline std::vector<std::pair<int, int>> walls_among(const ProcessedElement &element,
+		Bounds bounds, Drawn &&drawn, Cleared &&cleared, int deep)
+{
+	const auto standing = detail::Standing::of(element);
+	if (!standing)
+		return {};
+	const auto left = [&](const std::pair<int, int> &c) {
+		return standing->holds(c) && !cleared(c);
+	};
+	const auto room = [&](const std::pair<int, int> &c) {
+		return standing->holds(c) && !standing->walls.contains(c);
+	};
+	const auto gone = [&](const std::pair<int, int> &c) { return room(c) && drawn(c); };
+	const auto shut = [&](const std::pair<int, int> &c,
+							  const std::set<std::pair<int, int>> &walls) {
+		const auto between = [&](const std::pair<int, int> &side) {
+			const auto at = [&](int i) {
+				return std::pair{c.first + side.first * i, c.second + side.second * i};
+			};
+			const auto rooms = [&](int way) {
+				int count = 0;
+				for (int i = 1; i <= deep && gone(at(way * i)); ++i)
+					++count;
+				return count;
+			};
+			const int before = rooms(-1) + 1, behind = rooms(1) + 1;
+			const auto wall = at(-before), next = at(behind);
+			return before + behind <= deep + 1 && walls.contains(wall) && drawn(wall) &&
+				   left(next) && room(next);
+		};
+		if (!gone(c))
+			return false;
+		return std::any_of(detail::SIDES.begin(), detail::SIDES.end(), between);
+	};
+	const auto closes = [&](const std::pair<int, int> &c) {
+		for (int dx = -1; dx <= 1; ++dx)
+			for (int dz = -1; dz <= 1; ++dz) {
+				const std::pair near{c.first + dx, c.second + dz};
+				if (left(near) || shut(near, standing->walls))
+					return true;
+			}
+		return false;
+	};
+	const int far = deep + 3;
+	const auto off = [&](const std::pair<int, int> &c) {
+		for (const auto &side : detail::SIDES) {
+			const auto at = [&](int i) {
+				return std::pair{c.first + side.first * i, c.second + side.second * i};
+			};
+			int count = 0;
+			for (int i = 1; i <= far && room(at(i)) && !left(at(i)); ++i)
+				++count;
+			const auto end = at(count + 1);
+			if (count == far ||
+					(count > 0 && standing->walls.contains(end) && !left(end)))
+				return true;
+		}
+		return false;
+	};
+
+	std::set<std::pair<int, int>> kept_walls;
+	for (const auto &ring : standing->rings) {
+		if (ring.empty())
+			continue;
+		std::optional<std::size_t> first;
+		for (std::size_t i = 0; i < ring.size(); ++i)
+			if (!drawn(ring[i])) {
+				first = i;
+				break;
+			}
+		if (!first) {
+			first = 0;
+			for (std::size_t i = 1; i < ring.size(); ++i) {
+				const auto a = std::tuple{closes(ring[i]), !off(ring[i]), ring[i]};
+				const auto b = std::tuple{
+						closes(ring[*first]), !off(ring[*first]), ring[*first]};
+				if (a < b)
+					first = i;
+			}
+		}
+		std::vector<std::pair<int, int>> round;
+		round.reserve(ring.size());
+		round.insert(round.end(), ring.begin() + *first, ring.end());
+		round.insert(round.end(), ring.begin(), ring.begin() + *first);
+		for (std::size_t begin = 0; begin < round.size();) {
+			std::size_t end = begin + 1;
+			const bool is_drawn = drawn(round[begin]);
+			while (end < round.size() && drawn(round[end]) == is_drawn)
+				++end;
+			if (is_drawn) {
+				std::vector<bool> kept(end - begin);
+				for (std::size_t i = begin; i < end; ++i)
+					kept[i - begin] = closes(round[i]);
+				detail::mend(kept, [&](std::size_t i) { return off(round[begin + i]); });
+				for (std::size_t i = begin; i < end; ++i)
+					if (kept[i - begin])
+						kept_walls.insert(round[i]);
+			}
+			begin = end;
+		}
+	}
+
+	const double columns = standing->area.size + standing->walls.size() / 2.0 + 1.0;
+	std::size_t hits = 0;
+	std::vector<std::pair<int, int>> result;
+	for (int z = bounds.min_z; z <= bounds.max_z; ++z)
+		for (int x = bounds.min_x; x <= bounds.max_x; ++x) {
+			const std::pair c{x, z};
+			if (!drawn(c) || !standing->holds(c))
+				continue;
+			if (2.0 * ++hits >= columns)
+				return {};
+			if (kept_walls.contains(c) || shut(c, kept_walls))
+				result.push_back(c);
+		}
+	return result;
 }
 } // namespace model_footprint
 

@@ -1,5 +1,7 @@
 #include "arnis_world_editor.h"
+#include "arnis-cpp/src/block_definitions.h"
 #include "arnis-cpp/src/element_processing/fm_pistes.h"
+#include "arnis-cpp/src/element_processing/raceways.h"
 #include "voxelibre_placement.h"
 #include "map.h"
 #include "emerge.h"
@@ -40,6 +42,23 @@ bool WorldEditor::mapped_trunk_at(int x, int z) const
 {
 	return mapped_trunks &&
 		   mapped_trunks->trunk_within(x, z, 0, [](int, int) { return true; });
+}
+
+std::optional<Block> WorldEditor::mapped_tree_bed(int x, int z) const
+{
+	if (!mapped_trunks)
+		return std::nullopt;
+	const int reach = scale() >= 0.75 ? 1 : 0;
+	const auto occupied = [&](int bx, int bz) {
+		return on_carriageway(bx, bz) || on_mapped_path(bx, bz) ||
+			   on_wall_footprint(bx, bz) || in_drawn(bx, bz) || is_mapped_water(bx, bz) ||
+			   in_clear_corridor(bx, bz) || at_skylight(bx, bz);
+	};
+	if (occupied(x, z) || !mapped_trunks->trunk_within(x, z, reach,
+								  [&](int tx, int tz) { return !occupied(tx, tz); }))
+		return std::nullopt;
+	return mapped_trunk_at(x, z) ? block_definitions::COARSE_DIRT
+								 : block_definitions::GRASS_BLOCK;
 }
 
 bool WorldEditor::in_drawn(int x, int z) const
@@ -231,6 +250,11 @@ void WorldEditor::set_pistes(
 bool WorldEditor::in_piste_aisle(int x, int z) const
 {
 	return piste_index && piste_index->in_aisle(x, z);
+}
+
+bool WorldEditor::in_raceway_runoff(int x, int z) const
+{
+	return raceway_runoff && raceway_runoff->contains(x, z);
 }
 
 std::optional<element_processing::pistes::Ground> WorldEditor::piste_ground(
@@ -474,7 +498,6 @@ bool WorldEditor::tile_worker_callbacks_safe() const
 WorldEditor WorldEditor::make_tile_worker() const
 {
 	WorldEditor worker;
-	worker.parked_car_models = parked_car_models;
 	worker.traffic_signal_index = traffic_signal_index;
 	worker.car_network = car_network;
 	worker.train_network = train_network;
@@ -488,6 +511,7 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.water_probe = water_probe;
 	worker.walk_probe = walk_probe;
 	worker.sealed_surface = sealed_surface;
+	worker.mapped_roofs = mapped_roofs;
 	worker.water_areas = water_areas;
 	worker.garden_land = garden_land;
 	worker.ground_marks = ground_marks;
@@ -505,11 +529,16 @@ WorldEditor WorldEditor::make_tile_worker() const
 	worker.pedestrian_streets_mutex = pedestrian_streets_mutex;
 	worker.fixed_steps = fixed_steps;
 	worker.fixed_steps_mutex = fixed_steps_mutex;
+	worker.fountain_columns = fountain_columns;
+	worker.fountain_columns_mutex = fountain_columns_mutex;
+	worker.pit_apron = pit_apron;
+	worker.pit_apron_mutex = pit_apron_mutex;
 	worker.mapped_paths = mapped_paths;
 	worker.narrow_to_paths = narrow_to_paths;
 	worker.rail_bed = rail_bed;
 	worker.kerb_strips = kerb_strips;
 	worker.clear_corridors = clear_corridors;
+	worker.raceway_runoff = raceway_runoff;
 	worker.piste_index = piste_index;
 	worker.tree_keep_clear = tree_keep_clear;
 	worker.drawn_columns = drawn_columns;

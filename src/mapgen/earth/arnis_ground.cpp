@@ -28,6 +28,9 @@
 #include "arnis-cpp/src/world_editor/floor_state.h"
 #include "arnis-cpp/src/world_utils.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -92,6 +95,87 @@ bool write_rgb_png(const std::string &filename, std::size_t width, std::size_t h
 	return ok;
 }
 
+bool entry_relation_keeps_members_whole(const tags_t &tags)
+{
+	const bool water = tags.contains("water") || tags.get("natural") == "water" ||
+					   tags.get("natural") == "bay" || tags.get("waterway") == "dock";
+	const bool building_multipolygon =
+			(tags.contains("building") || tags.contains("building:part")) &&
+			tags.get("type") == "multipolygon";
+	return water || building_multipolygon;
+}
+
+bool entry_holds_whole(const building_values::EntryDrawing &drawing,
+		const osm_parser::RawOsmDocument &osm)
+{
+	for (const auto &[kind, id] : drawing.replaces) {
+		if (kind != "relation")
+			continue;
+		const auto relation = std::find_if(osm.relations.begin(), osm.relations.end(),
+				[&](const auto &candidate) { return candidate.id == id; });
+		if (relation != osm.relations.end() &&
+				entry_relation_keeps_members_whole(relation->tags))
+			return true;
+	}
+	return false;
+}
+
+std::optional<std::pair<double, double>> entry_drawing_counted_at(
+		const building_values::EntryDrawing &drawing, const geographic::LLBBox &area,
+		double scale, int pad, bool whole)
+{
+	const double lat = drawing.lat, lon = drawing.lon;
+	if (area.contains(geographic::LLPoint(lat, lon)))
+		return std::pair{lat, lon};
+	const auto &lo = area.min();
+	const auto &hi = area.max();
+	constexpr double metres_per_degree = 111'195.0;
+	const double east_west_scale =
+			metres_per_degree * std::cos(lat * std::acos(-1.0) / 180.0);
+	const double west = (lo.lng() - lon) * east_west_scale;
+	const double east = (hi.lng() - lon) * east_west_scale;
+	const double north = (lat - hi.lat()) * metres_per_degree;
+	const double south = (lat - lo.lat()) * metres_per_degree;
+	const double radians = drawing.turn * std::acos(-1.0) / 180.0;
+	const double sin_turn = std::sin(radians), cos_turn = std::cos(radians);
+	const auto past = [&](int x, int z) {
+		const double local_x = static_cast<double>(x - drawing.origin[0]);
+		const double local_z = static_cast<double>(z - drawing.origin[2]);
+		const double turned_x = local_x * cos_turn + local_z * sin_turn;
+		const double turned_z = local_z * cos_turn - local_x * sin_turn;
+		return std::max(
+				{west - turned_x, turned_x - east, north - turned_z, turned_z - south});
+	};
+	const int largest = std::max(drawing.size[0], drawing.size[2]);
+	const int step = std::max(largest / 64, 1);
+	std::vector<double> cells;
+	for (int x = 0; x < drawing.size[0]; ++x) {
+		if (x % step != 0 && x != drawing.size[0] - 1)
+			continue;
+		for (int z = 0; z < drawing.size[2]; ++z) {
+			if (z % step == 0 || z == drawing.size[2] - 1)
+				cells.push_back(past(x, z));
+		}
+	}
+	if (cells.empty())
+		return std::nullopt;
+	const auto beyond = [&](int metres) {
+		const double limit =
+				static_cast<double>(landmarks::drawing_margin(metres, scale) + pad);
+		return std::count_if(cells.begin(), cells.end(),
+				[&](double distance) { return distance * scale > limit; });
+	};
+	const bool near = beyond(landmarks::FAR_FROM_BUILDING) == 0 &&
+					  static_cast<std::size_t>(beyond(landmarks::NEAR_BUILDING)) * 100 <=
+							  cells.size() * landmarks::MOST_BEYOND_PERCENT;
+	const bool reaches_area = std::any_of(
+			cells.begin(), cells.end(), [&](double distance) { return distance <= 0.0; });
+	if (!reaches_area || (!whole && !near))
+		return std::nullopt;
+	return std::pair{
+			std::clamp(lat, lo.lat(), hi.lat()), std::clamp(lon, lo.lng(), hi.lng())};
+}
+
 elevation::TerrainHints terrain_hints_for(const Args &args,
 		const geographic::LLBBox &bbox, const osm_parser::RawOsmDocument &osm,
 		const overture::OvertureData *overture_data = nullptr)
@@ -105,7 +189,11 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 	auto hints = elevation::terrain_hints_in(osm, args.scale,
 			args.use_3d && !args.skip_objects(), wants_structures,
 			args.overture && wants_structures, collect_graded,
-			collect_graded && !args.skip_objects());
+			collect_graded && !args.skip_objects(), args.buildings);
+	// Like Rust, don't restore measured canal banks when the later water pass
+	// pipes channels underneath roads (river beds or shaped channel profiles).
+	if (args.river_bed != RiverBed::Off || args.water_detail != WaterDetail::Default)
+		hints.shores.canals.clear();
 	if (landmarks::placed(args)) {
 		// Align-to-streets has not settled the map turn at this preflight; Rust
 		// conservatively counts every drawing then, but filters fixed-turn models
@@ -119,9 +207,8 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 		// Rust also reserves terrain height for published entry schematics. Street
 		// alignment settles the world turn later, so every listed quarter-turn
 		// compatible drawing must count during that preflight.
-		if (args.use_3d && !args.skip_objects() && args.buildings && args.scale == 1.0 &&
+		if (args.use_3d && !args.skip_objects() && args.buildings &&
 				is_earth(args.body)) {
-			constexpr int max_levelled_spread = 16;
 			const auto rotation = args.align_to_streets
 										  ? std::optional<double>{}
 										  : std::optional<double>{args.rotation};
@@ -146,6 +233,7 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 					// Use the requested area when a malformed job rectangle cannot be projected.
 				}
 			}
+			const int clip_pad = projection::ProjectionSpec::from_args(args).clip_pad;
 			for (const auto &model : building_values::entry_drawings_in(osm,
 						 assets::path("building_entries.json"), rotation, &entries_area,
 						 entry_pin, pin_unknown_squares)) {
@@ -168,28 +256,32 @@ elevation::TerrainHints terrain_hints_for(const Args &args,
 				const int min_ground = min_y >= world_editor::DEFAULT_MIN_Y
 											   ? args.ground_level
 											   : min_y + 2;
-				const int drawing_height = model.size[1] - model.origin[1];
+				const auto at = entry_drawing_counted_at(model, entries_area, args.scale,
+						clip_pad, entry_holds_whole(model, osm));
+				if (!at)
+					continue;
+				const int drawing_height = landmarks::drawing_height(
+						model.size[1] - model.origin[1], args.scale);
 				const int room = max_y - min_ground;
 				const int over = drawing_height - room;
-				constexpr int most_cut = 16;
-				const bool has_room =
-						over <= 0 ||
-						(over <= most_cut && over * 100 <= drawing_height * 5);
+				const bool has_room = landmarks::cut_allowed(over, drawing_height);
 				if (has_room) {
-					hints.tall_models.push_back({model.lat, model.lon,
+					hints.tall_models.push_back({at->first, at->second,
 							static_cast<double>(
 									drawing_height +
-									(model.levelled ? max_levelled_spread : 0))});
+									(model.levelled ? landmarks::MAX_LEVELLED_SPREAD
+													: 0)) /
+									args.scale});
 				}
 			}
 		}
 	}
 	// Rust only lets generated structures affect height fitting when the run
 	// actually places them; preserve that gate for synchronously fetched Overture.
-	if (wants_structures && overture_data && args.overture)
-		hints.tall_structures =
-				elevation::overture_terrain_hints_in(osm, args.scale, *overture_data)
-						.tall_structures;
+	if (wants_structures && args.buildings && overture_data && args.overture)
+		hints.tall_structures = elevation::overture_terrain_hints_in(
+				osm, args.scale, *overture_data, args.buildings)
+										.tall_structures;
 	return hints;
 }
 

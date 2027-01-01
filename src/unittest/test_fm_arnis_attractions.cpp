@@ -2,13 +2,13 @@
 
 #include "mapgen/earth/arnis-cpp/src/element_processing/attractions.h"
 #include "mapgen/earth/arnis-cpp/src/decals/pictograms.h"
+#include "mapgen/earth/arnis-cpp/src/datapack/extras.h"
 #include "mapgen/earth/arnis-cpp/src/floodfill_cache.h"
-#include "mapgen/earth/arnis-cpp/src/assets_root.h"
 #include "mapgen/earth/arnis_world_editor.h"
 #include "mapgen/earth/fm_ride_map.h"
 
+#include <algorithm>
 #include <array>
-#include <filesystem>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -207,10 +207,13 @@ public:
 				"data/arnis/function/rides/sample.mcfunction",
 				"data/arnis/function/rides/sweep.mcfunction",
 				"data/arnis/function/rides/tick.mcfunction"};
-		for (const auto path : paths)
-			UASSERT(std::filesystem::is_regular_file(arnis::assets::path(
-					std::filesystem::path("minecraft/datapack_extras") /
-					std::filesystem::path(path))));
+		const auto files = arnis::datapack::ride_datapack_functions({});
+		for (const auto path : paths) {
+			const auto found = std::find_if(files.begin(), files.end(),
+					[&](const auto &file) { return file.first == path; });
+			UASSERT(found != files.end());
+			UASSERT(!found->second.empty());
+		}
 	}
 };
 

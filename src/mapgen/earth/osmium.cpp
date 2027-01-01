@@ -568,6 +568,22 @@ public:
 		}
 	}
 
+	// fm: Match Rust's pre-inheritance normalization so legacy facade colours on
+	// building relations and ways are inherited with the same precedence.
+	static void normalize_facade_colour(arnis::tags_t &tags)
+	{
+		if (!tags.contains("building:facade:colour") ||
+				tags.contains("building:colour") || tags.contains("colour"))
+			return;
+		if (!tags.contains("building") && !tags.contains("building:part") &&
+				tags.get("type") != "building")
+			return;
+		auto node = tags.extract("building:facade:colour");
+		node.key() = "building:colour";
+		tags.insert(std::move(node));
+	}
+	// ===
+
 	static double ring_area_blocks(const std::vector<arnis::ProcessedNode> &nodes)
 	{
 		if (nodes.size() < 3)
@@ -632,6 +648,7 @@ public:
 		for (const auto &tag : way.tags())
 			processed_way.tags.emplace(tag.key(), tag.value());
 		arnis::osm_parser::filter_tags(processed_way.tags);
+		normalize_facade_colour(processed_way.tags);
 		bool way_missing_nodes = false;
 		for (const auto &node : way.nodes()) {
 			++total_node_refs;
@@ -718,6 +735,7 @@ public:
 		for (const auto &tag : relation.tags())
 			processed.tags.emplace(tag.key(), tag.value());
 		arnis::osm_parser::filter_tags(processed.tags);
+		normalize_facade_colour(processed.tags);
 		std::vector<const arnis::ProcessedWay *> outer_ways;
 		for (const auto &member : relation.members()) {
 			if (member.type() != osmium::item_type::way)

@@ -163,6 +163,14 @@ namespace element_processing::pistes
 class PisteIndex;
 enum class Ground : std::uint8_t;
 }
+namespace buildings::rooftops
+{
+class MappedRoofs;
+}
+namespace raceways
+{
+class Runoff;
+}
 
 namespace world_editor
 {
@@ -170,9 +178,6 @@ namespace world_editor
 // A “WorldEditor” that can set blocks in your map
 struct WorldEditor
 {
-	// Java generations with the moving-vehicle extras draw parked cars with the
-	// same native display geometry, instead of stamping static car schematics.
-	bool parked_car_models = false;
 	std::shared_ptr<const highways::SignalIndex> traffic_signal_index;
 	std::shared_ptr<const highways::cars::CarNetwork> car_network;
 	// Backend-neutral train routes and schedules, shared with tile workers for
@@ -203,6 +208,7 @@ struct WorldEditor
 			std::make_shared<std::vector<std::tuple<int, int, int>>>();
 	std::shared_ptr<std::mutex> laid_rails_mutex = std::make_shared<std::mutex>();
 	std::shared_ptr<const CoordinateBitmap> sealed_surface;
+	std::shared_ptr<buildings::rooftops::MappedRoofs> mapped_roofs;
 	std::shared_ptr<const CoordinateBitmap> water_areas;
 	std::shared_ptr<const GardenLand> garden_land;
 	std::shared_ptr<GroundMarks> ground_marks;
@@ -236,6 +242,14 @@ struct WorldEditor
 	std::shared_ptr<std::set<std::pair<int, int>>> fixed_steps =
 			std::make_shared<std::set<std::pair<int, int>>>();
 	std::shared_ptr<std::mutex> fixed_steps_mutex = std::make_shared<std::mutex>();
+	// Fountain basins keep their authored waterline through the later terrain
+	// and river-bed passes. Share their footprints across tile workers.
+	std::shared_ptr<std::set<std::pair<int, int>>> fountain_columns =
+			std::make_shared<std::set<std::pair<int, int>>>();
+	std::shared_ptr<std::mutex> fountain_columns_mutex = std::make_shared<std::mutex>();
+	std::shared_ptr<std::set<std::pair<int, int>>> pit_apron =
+			std::make_shared<std::set<std::pair<int, int>>>();
+	std::shared_ptr<std::mutex> pit_apron_mutex = std::make_shared<std::mutex>();
 	std::shared_ptr<const CoordinateBitmap> mapped_paths;
 	// Keep mapped sidewalks separate from a road only when each tile can see the
 	// complete sidewalk run; One World pieces must keep a seam-stable width.
@@ -244,6 +258,7 @@ struct WorldEditor
 	std::shared_ptr<const CoordinateBitmap> rail_bed;
 	std::shared_ptr<const element_processing::kerb_strips::KerbStrips> kerb_strips;
 	std::shared_ptr<const CoordinateBitmap> clear_corridors;
+	std::shared_ptr<const arnis::raceways::Runoff> raceway_runoff;
 	std::shared_ptr<const element_processing::pistes::PisteIndex> piste_index;
 	// OSM water and a margin kept clear by survey-derived trees.
 	std::shared_ptr<const CoordinateBitmap> tree_keep_clear;
@@ -425,6 +440,41 @@ struct WorldEditor
 		std::lock_guard lock(*fixed_steps_mutex);
 		return fixed_steps->contains({x, z});
 	}
+	void mark_fountain(int x, int z)
+	{
+		if (!fountain_columns || !fountain_columns_mutex)
+			return;
+		std::lock_guard lock(*fountain_columns_mutex);
+		fountain_columns->emplace(x, z);
+	}
+	bool in_fountain(int x, int z) const
+	{
+		if (!fountain_columns || !fountain_columns_mutex)
+			return false;
+		std::lock_guard lock(*fountain_columns_mutex);
+		return fountain_columns->contains({x, z});
+	}
+	void mark_pit_apron(int x, int z)
+	{
+		if (!pit_apron || !pit_apron_mutex)
+			return;
+		std::lock_guard lock(*pit_apron_mutex);
+		pit_apron->emplace(x, z);
+	}
+	bool in_pit_apron(int x, int z) const
+	{
+		if (!pit_apron || !pit_apron_mutex)
+			return false;
+		std::lock_guard lock(*pit_apron_mutex);
+		return pit_apron->contains({x, z});
+	}
+	bool has_pit_apron() const
+	{
+		if (!pit_apron || !pit_apron_mutex)
+			return false;
+		std::lock_guard lock(*pit_apron_mutex);
+		return !pit_apron->empty();
+	}
 	bool on_sunk_street(int x, int z) const;
 	bool lowers_streets() const { return static_cast<bool>(sunk_streets); }
 	void set_mapped_paths(std::shared_ptr<const CoordinateBitmap> mask)
@@ -453,6 +503,7 @@ struct WorldEditor
 	{
 		clear_corridors = std::move(mask);
 	}
+	bool in_raceway_runoff(int x, int z) const;
 	void set_pistes(std::shared_ptr<const element_processing::pistes::PisteIndex> index);
 	bool in_piste_aisle(int x, int z) const;
 	std::optional<element_processing::pistes::Ground> piste_ground(int x, int z) const;
@@ -506,11 +557,16 @@ struct WorldEditor
 		sett_rows_mutex.reset();
 		pedestrian_streets.reset();
 		pedestrian_streets_mutex.reset();
+		fountain_columns.reset();
+		fountain_columns_mutex.reset();
+		pit_apron.reset();
+		pit_apron_mutex.reset();
 		water_areas.reset();
 		mapped_paths.reset();
 		garden_land.reset();
 		ground_marks.reset();
 		clear_corridors.reset();
+		raceway_runoff.reset();
 		piste_index.reset();
 		rail_bed.reset();
 		station_tree_clearance.reset();
@@ -522,9 +578,24 @@ struct WorldEditor
 	}
 	bool under_mapped_crown(int x, int z) const;
 	bool mapped_trunk_at(int x, int z) const;
+	std::optional<Block> mapped_tree_bed(int x, int z) const;
 	bool knows_sealed_surface() const;
 	bool surface_is_sealed(int x, int z) const;
 	bool on_carriageway(int x, int z) const;
+	// Keep building relief and facade projections out of active street space,
+	// including the sidewalk row immediately beside a carriageway.
+	bool in_street_clearance(int x, int y, int z) const
+	{
+		if (!carriageway || on_wall_footprint(x, z))
+			return false;
+		const int height = y - get_ground_level(x, z);
+		if (on_carriageway(x, z))
+			return height >= 1 && height <= 4;
+		if (height < 1 || height > 2)
+			return false;
+		return on_carriageway(x + 1, z) || on_carriageway(x - 1, z) ||
+			   on_carriageway(x, z + 1) || on_carriageway(x, z - 1);
+	}
 	void set_relief_guard(bool on) { relief_guard = on; }
 	bool on_mapped_path(int x, int z) const;
 	bool green_at(int x, int z) const;

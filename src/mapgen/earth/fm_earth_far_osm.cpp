@@ -971,7 +971,7 @@ private:
 					const auto solid_light = static_cast<u8>(LIGHT_SUN | (near << 4));
 					block->getNodeNoLock(v3pos_t(x, y, z)) =
 							cell == Cell::Building	? MapNode(building, solid_light)
-							: cell == Cell::Surface ? unknown
+							: cell == Cell::Surface ? MapNode(CONTENT_IGNORE, solid_light)
 							: cell == Cell::Stone
 									? MapNode(mg.n_stone.getContent(), solid_light)
 							: cell == Cell::Road ? MapNode(road, solid_light)

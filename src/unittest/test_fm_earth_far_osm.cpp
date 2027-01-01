@@ -37,6 +37,7 @@ public:
 		TEST(testRasterizeLine);
 		TEST(testVoxelizeRoads);
 		TEST(testLightThin);
+		TEST(testFeatureLights);
 		TEST(testCollectLights);
 		TEST(testAirportAndWaterTags);
 		TEST(testPaintStripsAndAreas);
@@ -64,6 +65,7 @@ public:
 	void testRasterizeLine();
 	void testVoxelizeRoads();
 	void testLightThin();
+	void testFeatureLights();
 	void testCollectLights();
 	void testAirportAndWaterTags();
 	void testPaintStripsAndAreas();
@@ -634,6 +636,29 @@ void TestFmEarthFarOsm::testLightThin()
 	UASSERTEQ(size_t, lights.size(), lights_per_block);
 }
 
+void TestFmEarthFarOsm::testFeatureLights()
+{
+	HeightTags tags;
+	tags.amenity = "parking";
+	UASSERT(hasFeatureLights(tags));
+	tags.lit = "no";
+	UASSERT(!hasFeatureLights(tags));
+	tags = {};
+	tags.railway = "station";
+	UASSERT(hasFeatureLights(tags));
+	tags.tunnel = "yes";
+	UASSERT(!hasFeatureLights(tags));
+	tags = {};
+	tags.man_made = "pier";
+	UASSERT(!hasFeatureLights(tags));
+	tags.lit = "yes";
+	UASSERT(hasFeatureLights(tags));
+	tags = {};
+	tags.tourism = "attraction";
+	tags.attraction = "carousel";
+	UASSERT(hasFeatureLights(tags));
+}
+
 void TestFmEarthFarOsm::testCollectLights()
 {
 	Points points;
@@ -684,11 +709,11 @@ void TestFmEarthFarOsm::testCollectLights()
 	UASSERTEQ(std::int64_t, lights.front().x, 25);
 	UASSERTEQ(std::int64_t, lights.back().x, 50);
 
-	// An unlit or too minor road gets no street lights.
+	// Unlit roads have no inferred lights; lit minor roads retain lights at coarser steps.
 	roads.front().lit = false;
 	UASSERT(collect(1).empty());
 	roads.front().lit = true;
-	UASSERT(collect(3).empty());
+	UASSERTEQ(size_t, collect(3).size(), 2);
 
 	// A building gets one light just above its roof.
 	roads.clear();
@@ -1092,7 +1117,7 @@ void TestFmEarthFarOsm::testCacheInfo()
 	UASSERT(!cacheParseGenerator(
 			"freeminer-far-osm-cache-v8 max_step=99 min_cells_milli=500 "
 			"buildings=12 roads=12 lights=11 airports=13 water=15 landcover=15")
-					.has_value());
+					 .has_value());
 
 	// Feature limits cap the stored feature bucket. Buildings and roads also
 	// survive while their lights are used, even if their own drawing limit is
