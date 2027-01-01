@@ -108,6 +108,14 @@ HeightTags readTags(const TagList &tags)
 			result.roof_shape = value;
 		else if (key == "highway")
 			result.highway = value;
+		else if (key == "amenity")
+			result.amenity = value;
+		else if (key == "railway")
+			result.railway = value;
+		else if (key == "tourism")
+			result.tourism = value;
+		else if (key == "attraction")
+			result.attraction = value;
 		else if (key == "tunnel")
 			result.tunnel = value;
 		else if (key == "lit")
@@ -292,7 +300,8 @@ public:
 	void relation(const osmium::Relation &relation)
 	{
 		const auto tags = readTags(relation.tags());
-		if (!isBuilding(tags) && !isTower(tags) && !isWaterArea(tags) && !landCover(tags))
+		if (!isBuilding(tags) && !isTower(tags) && !isWaterArea(tags) &&
+				!landCover(tags) && !hasFeatureLights(tags))
 			return;
 		const auto type = tags.type;
 		if (!type.empty() && type != "multipolygon" && type != "building")
@@ -335,6 +344,8 @@ public:
 			emitLamp(x, z);
 			return;
 		}
+		if (hasFeatureLights(tags))
+			emitLamp(x, z);
 		const bool tower = isTower(tags);
 		if (!isBuilding(tags) && !tower)
 			return;
@@ -372,6 +383,8 @@ public:
 		const auto tags = readTags(way.tags());
 		const bool closed = closedRing(points.data(), points.size());
 		const bool tower = isTower(tags);
+		if (hasFeatureLights(tags))
+			emitFeatureLight(points);
 		if (isBuilding(tags) || tower)
 			emitRing(points, Feature::Building, heightMeters(tags), tower);
 		if (const auto rank = drawableRoadRank(tags); rank)
@@ -404,7 +417,8 @@ public:
 		const bool building = isBuilding(tags);
 		const bool water = isWaterArea(tags);
 		const auto land = landCover(tags);
-		if (!building && !tower && !water && !land)
+		const bool feature_lights = hasFeatureLights(tags);
+		if (!building && !tower && !water && !land && !feature_lights)
 			return;
 		const auto type = tags.type;
 		if (!type.empty() && type != "multipolygon" && type != "building")
@@ -419,6 +433,8 @@ public:
 				pieces.push_back(found->second);
 		}
 		for (const auto &ring : assembleRings(std::move(pieces))) {
+			if (feature_lights)
+				emitFeatureLight(ring);
 			if (building || tower)
 				emitRing(ring, Feature::Building, heightMeters(tags), tower);
 			if (water)
@@ -490,13 +506,24 @@ private:
 		record.kind = static_cast<std::uint8_t>(kind);
 		record.flags = lit ? cache_flag_lit : 0;
 		record.rank = rank;
-		const std::uint8_t bucket = kind == Feature::Strip
-											? m_max_step
-											: cacheBucketForRank(rank, m_max_step);
+		const std::uint8_t bucket =
+				kind == Feature::Strip ? m_max_step
+				: (kind == Feature::Road && lit)
+						? std::max(cacheBucketForRank(rank, m_max_step), m_info.lights)
+						: cacheBucketForRank(rank, m_max_step);
 		const auto limit = limitFor(kind);
 		if (bucket == 0 || limit == 0)
 			return;
 		m_sink.emit(std::min(bucket, limit), record, line.data(), count);
+	}
+
+	void emitFeatureLight(const Points &points)
+	{
+		CacheRecord bounds;
+		fillBounds(bounds, points.data(), static_cast<std::uint32_t>(points.size()));
+		const auto x = (std::int64_t(bounds.min_x) + bounds.max_x) / 2;
+		const auto z = (std::int64_t(bounds.min_z) + bounds.max_z) / 2;
+		emitLamp(static_cast<std::int32_t>(x), static_cast<std::int32_t>(z));
 	}
 
 	void emitLamp(std::int32_t x, std::int32_t z)

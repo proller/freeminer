@@ -279,6 +279,10 @@ struct HeightTags
 	std::string_view roof_height;
 	std::string_view roof_shape;
 	std::string_view highway;
+	std::string_view amenity;
+	std::string_view railway;
+	std::string_view tourism;
+	std::string_view attraction;
 	std::string_view tunnel;
 	std::string_view lit;
 	std::string_view area;
@@ -292,6 +296,19 @@ struct HeightTags
 	std::string_view crossing_signals;
 	std::string_view surface;
 };
+
+// These OSM features receive outdoor lights from the near Arnis generators.
+// A single representative light preserves their presence at far distances.
+inline bool hasFeatureLights(const HeightTags &tags)
+{
+	if (tags.lit == "no" || tags.lit == "unlit" || tags.location == "underground" ||
+			(!tags.tunnel.empty() && tags.tunnel != "no"))
+		return false;
+	return tags.amenity == "parking" || tags.amenity == "bus_station" ||
+		   tags.railway == "station" || tags.railway == "halt" ||
+		   (tags.tourism == "attraction" && !tags.attraction.empty()) ||
+		   (tags.man_made == "pier" && tags.lit == "yes");
+}
 
 // Vehicle traffic lights and signalled pedestrian crossings are light points in
 // the far mesh, like mapped street lamps.
@@ -1279,8 +1296,8 @@ inline void collectLights(const std::vector<Footprint> &footprints,
 
 	const double spacing = lamp_spacing_metres * horizontal_metre;
 	for (const auto &road : roads) {
-		if (!road.lit || road.rank < min_rank || road.count < 2 ||
-				road.first > points.size() || road.count > points.size() - road.first)
+		if (!road.lit || road.count < 2 || road.first > points.size() ||
+				road.count > points.size() - road.first)
 			continue;
 		if (road.max_x < origin_x || road.min_x >= origin_x + side ||
 				road.max_z < origin_z || road.min_z >= origin_z + side)

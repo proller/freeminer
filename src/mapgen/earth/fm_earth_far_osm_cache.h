@@ -44,7 +44,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace earth_far_osm
 {
-inline constexpr std::uint16_t cache_version = 1;
+inline constexpr std::uint16_t cache_version = 3;
 
 // Highest far mesh step the cache distinguishes. Features that are never drawn
 // up to this step are left out of the cache.
