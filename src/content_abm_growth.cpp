@@ -53,6 +53,10 @@ bool growth_near(ServerMap *map, const NodeDefManager *ndef,
 
 struct SoilWeatherNodes
 {
+	// fm: Marram grows on sand; weather that sand beneath the plant.
+	content_t sand;
+	std::array<content_t, 3> marram_grass;
+	// ===
 	content_t dirt;
 	content_t grass;
 	content_t grass_footsteps;
@@ -146,6 +150,18 @@ public:
 		const int heat = map->updateBlockHeat(env, p);
 		const int humidity = map->updateBlockHumidity(env, p);
 		content_t replacement = content;
+		// fm: Marram-covered sand can become grass dirt in suitable weather.
+		const bool marram_cover = std::find(m_nodes.marram_grass.begin(),
+				m_nodes.marram_grass.end(), top_node.getContent()) !=
+				m_nodes.marram_grass.end();
+		if (content == m_nodes.sand && marram_cover && heat > 5 &&
+				heat < m_grass_heat_max && humidity > m_grass_humidity_min &&
+				light >= m_grass_light_min) {
+			n.setContent(m_nodes.grass);
+			map->setNode(p, n);
+			return;
+		}
+		// ===
 
 		const auto &top_features = ndef->get(top_node);
 		const bool open_cover =
@@ -404,7 +420,9 @@ ActiveBlockModifier *create_growth(const CoreABMDefinition &definition,
 					{"grass_heat_max", "grass_heat_extreme", "grass_humidity_min",
 							"grass_humidity_dry", "grass_light_min", "dirt_dry_humidity"},
 					{"debug_fast"},
-					{"dirt_node", "grass_node", "grass_footsteps_node",
+					{"dirt_node", "sand_node", "marram_grass_1_node",
+							"marram_grass_2_node", "marram_grass_3_node",
+							"grass_node", "grass_footsteps_node",
 							"dry_dirt_node", "dry_grass_node", "dry_dirt_grass_node",
 							"snow_dirt_node", "snow_node", "snowblock_node", "ice_node",
 							"grass_plant_node"},
@@ -422,6 +440,16 @@ ActiveBlockModifier *create_growth(const CoreABMDefinition &definition,
 				*error = "unknown " + std::string(param) + " '" + name + "'";
 			return false;
 		};
+		// fm: Resolve the substrate and cover nodes for marram greening.
+		if (!resolve_node("sand_node", "default:sand", nodes.sand) ||
+				!resolve_node("marram_grass_1_node", "default:marram_grass_1",
+						nodes.marram_grass[0]) ||
+				!resolve_node("marram_grass_2_node", "default:marram_grass_2",
+						nodes.marram_grass[1]) ||
+				!resolve_node("marram_grass_3_node", "default:marram_grass_3",
+						nodes.marram_grass[2]))
+			return nullptr;
+		// ===
 		if (!resolve_node("dirt_node", "default:dirt", nodes.dirt) ||
 				!resolve_node("grass_node", "default:dirt_with_grass", nodes.grass) ||
 				!resolve_node("grass_footsteps_node",
