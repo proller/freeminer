@@ -16,14 +16,19 @@ list(
     fm_abm_world.cpp
     fm_bitset.cpp
     fm_clientiface.cpp
+    fm_defaultsettings.cpp
     fm_far_calc.cpp
     fm_liquid.cpp
     fm_map.cpp
     fm_map_weather.cpp
     fm_map_lighting.cpp
     fm_mapblock.cpp
+    fm_mapblock_serialization.cpp
+    fm_nodedef.cpp
     fm_server.cpp
+    fm_settings.cpp
     fm_serverenvironment.cpp
+    fm_staticobject.cpp
     fm_util.cpp
     fm_weather_sync.cpp
     fm_world_merge.cpp

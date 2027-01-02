@@ -3,10 +3,8 @@
 // Copyright (C) 2010-2013 celeron55, Perttu Ahola <celeron55@gmail.com>
 
 #include "staticobject.h"
-#include "constants.h"
 #include "util/serialize.h"
 #include "server/serveractiveobject.h"
-#include "log_types.h"
 
 StaticObject::StaticObject(const ServerActiveObject *s_obj, const v3f &pos_):
 	type(s_obj->getType()),
@@ -18,14 +16,6 @@ StaticObject::StaticObject(const ServerActiveObject *s_obj, const v3f &pos_):
 
 void StaticObject::serialize(std::ostream &os) const
 {
-	if (pos.X > MAX_MAP_GENERATION_LIMIT * BS || pos.X > MAX_MAP_GENERATION_LIMIT * BS ||
-			pos.Y > MAX_MAP_GENERATION_LIMIT * BS) {
-		errorstream << "serialize broken static object: type=" << (int)type
-					//<< " p=" << pos 
-					<< std::endl;
-		return;
-	}
-
 	// type
 	writeU8(os, type);
 	// pos
@@ -34,24 +24,14 @@ void StaticObject::serialize(std::ostream &os) const
 	os<<serializeString16(data);
 }
 
-bool StaticObject::deSerialize(std::istream &is, u8 version)
+void StaticObject::deSerialize(std::istream &is, u8 version)
 {
 	// type
 	type = readU8(is);
 	// pos
 	pos = readV3F1000(is);
-
-	if (pos.X > MAX_MAP_GENERATION_LIMIT * BS || pos.X > MAX_MAP_GENERATION_LIMIT * BS ||
-			pos.Y > MAX_MAP_GENERATION_LIMIT * BS) {
-		errorstream << "deSerialize broken static object: type=" << (int)type
-					//<< " p=" << pos 
-					<< std::endl;
-		return true;
-	}
-
 	// data
 	data = deSerializeString16(is);
-	return false;
 }
 
 void StaticObjectList::serialize(std::ostream &os)
@@ -88,7 +68,7 @@ void StaticObjectList::serialize(std::ostream &os)
 	// Make sure it fits into u16, else it would get truncated and cause e.g.
 	// issue #2610 (Invalid block data in database: unsupported NameIdMapping version).
 	if (count > U16_MAX) {
-		warningstream << "StaticObjectList::serialize(): "
+		errorstream << "StaticObjectList::serialize(): "
 			<< "too many objects (" << count << ") in list, "
 			<< "not writing them to disk." << std::endl;
 		writeU16(os, 0);  // count = 0
@@ -121,17 +101,9 @@ void StaticObjectList::deSerialize(std::istream &is)
 	u8 version = readU8(is);
 	// count
 	u16 count = readU16(is);
-
-	if (count > 1000) {
-		warningstream << "StaticObjectList::deSerialize(): "
-			<< "too many objects count=" << count << " version="<<(int)version<<" in list, "
-			<< "maybe corrupt block." << std::endl;
-	}
-
 	for(u16 i = 0; i < count; i++) {
 		StaticObject s_obj;
-		if (s_obj.deSerialize(is, version))
-			return;
+		s_obj.deSerialize(is, version);
 		m_stored.push_back(s_obj);
 	}
 }

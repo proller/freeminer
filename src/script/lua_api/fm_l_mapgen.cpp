@@ -171,4 +171,103 @@ int ModApiMapgen::l_earth_ll_to_pos(lua_State *L)
 	return 1;
 }
 
+int ModApiMapgen::l_request_earth_mob_anchor_rebuild(lua_State *L)
+{
+	NO_MAP_LOCK_REQUIRED;
+	const v3pos_t position = read_v3pos(L, 1);
+	const u32 id =
+			getServer(L)->getEmergeManager()->requestEarthMobAnchorRebuild(position);
+	if (id == 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_pushinteger(L, id);
+	return 1;
+}
+
+int ModApiMapgen::l_cancel_earth_mob_anchor_rebuild(lua_State *L)
+{
+	NO_MAP_LOCK_REQUIRED;
+	const lua_Integer raw_id = luaL_checkinteger(L, 1);
+	if (raw_id <= 0 || raw_id > std::numeric_limits<u32>::max())
+		return luaL_argerror(L, 1, "rebuild request ID is out of range");
+	const bool cancelled = getServer(L)->getEmergeManager()->cancelEarthMobAnchorRebuild(
+			static_cast<u32>(raw_id));
+	lua_pushboolean(L, cancelled);
+	return 1;
+}
+
+int ModApiMapgen::l_poll_earth_mob_anchor_rebuild(lua_State *L)
+{
+	NO_MAP_LOCK_REQUIRED;
+	const lua_Integer raw_id = luaL_checkinteger(L, 1);
+	if (raw_id <= 0 || raw_id > std::numeric_limits<u32>::max())
+		return luaL_argerror(L, 1, "rebuild request ID is out of range");
+	FmEarthMobAnchorRebuildResult result;
+	if (!getServer(L)->getEmergeManager()->pollEarthMobAnchorRebuild(
+				static_cast<u32>(raw_id), &result)) {
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_newtable(L);
+	const auto push_position = [&](const char *field, const v3pos_t &position) {
+		lua_newtable(L);
+		lua_pushinteger(L, position.X);
+		lua_setfield(L, -2, "x");
+		lua_pushinteger(L, position.Y);
+		lua_setfield(L, -2, "y");
+		lua_pushinteger(L, position.Z);
+		lua_setfield(L, -2, "z");
+		lua_setfield(L, -2, field);
+	};
+	push_position("minp", result.minp);
+	push_position("maxp", result.maxp);
+	if (!result.error.empty()) {
+		lua_pushlstring(L, result.error.data(), result.error.size());
+		lua_setfield(L, -2, "error");
+	}
+	lua_createtable(L, result.anchors.size(), 0);
+	for (std::size_t i = 0; i < result.anchors.size(); ++i) {
+		const auto &anchor = result.anchors[i];
+		lua_newtable(L);
+		lua_pushinteger(L, static_cast<int>(anchor.kind));
+		lua_setfield(L, -2, "kind");
+		const char source_type[1] = {anchor.source_type};
+		lua_pushlstring(L, source_type, sizeof(source_type));
+		lua_setfield(L, -2, "source_type");
+		const std::string source_id = std::to_string(anchor.source_id);
+		lua_pushlstring(L, source_id.data(), source_id.size());
+		lua_setfield(L, -2, "source_id");
+		lua_newtable(L);
+		lua_pushinteger(L, anchor.position.X);
+		lua_setfield(L, -2, "x");
+		lua_pushinteger(L, anchor.position.Y);
+		lua_setfield(L, -2, "y");
+		lua_pushinteger(L, anchor.position.Z);
+		lua_setfield(L, -2, "z");
+		lua_setfield(L, -2, "pos");
+		if (std::isfinite(anchor.latitude) && std::isfinite(anchor.longitude)) {
+			lua_pushnumber(L, anchor.latitude);
+			lua_setfield(L, -2, "latitude");
+			lua_pushnumber(L, anchor.longitude);
+			lua_setfield(L, -2, "longitude");
+		}
+		if (!anchor.opening_hours.empty()) {
+			lua_pushlstring(L, anchor.opening_hours.data(), anchor.opening_hours.size());
+			lua_setfield(L, -2, "opening_hours");
+		}
+		if (!anchor.route_id.empty()) {
+			lua_pushlstring(L, anchor.route_id.data(), anchor.route_id.size());
+			lua_setfield(L, -2, "route_id");
+		}
+		if (anchor.workplace_kind != fm_earth_mobs::WorkplaceKind::None) {
+			lua_pushinteger(L, static_cast<int>(anchor.workplace_kind));
+			lua_setfield(L, -2, "workplace_kind");
+		}
+		lua_rawseti(L, -2, i + 1);
+	}
+	lua_setfield(L, -2, "anchors");
+	return 1;
+}
+
 // ===

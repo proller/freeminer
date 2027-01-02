@@ -538,36 +538,6 @@ MapBlock * ServerMap::emergeBlock(v3s16 p, bool create_blank)
 	return emergeBlockPtr(p, create_blank).get();
 }
 
-MapBlockPtr ServerMap::emergeBlockPtr(v3s16 p, bool create_blank)
-{
-	TimeTaker timer("generateBlock");
-	MAP_NOTHREAD_LOCK(this);
-
-	{
-		auto block = getBlock(p, false, true);
-		if (block)
-			return block;
-	}
-
-	{
-		auto block = loadBlock(p);
-		if(block)
-			return block;
-	}
-
-	if (create_blank) {
-
-		return createBlankBlock(p);
-/*
-		try {
-			MapSector *sector = createSector(v2s16(p.X, p.Z));
-			return sector->createBlankBlock(p.Y);
-		} catch (InvalidPositionException &e) {}
-*/
-	}
-
-	return NULL;
-}
 
 MapBlock *ServerMap::getBlockOrEmerge(v3s16 p3d, bool generate)
 {

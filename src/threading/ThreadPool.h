@@ -70,6 +70,22 @@ public:
     void wait_until_nothing_in_flight();
     void set_queue_size_limit(std::size_t limit);
     void set_pool_size(std::size_t limit);
+    // fm: Read-only worker queue metrics for native-mob diagnostics.
+    std::size_t fm_get_queued_task_count()
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        return tasks.size();
+    }
+    std::size_t fm_get_in_flight_task_count() const
+    {
+        return in_flight.load(std::memory_order_relaxed);
+    }
+    std::size_t fm_get_worker_count()
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        return pool_size;
+    }
+    // ===
     ~ThreadPool();
 
 private:

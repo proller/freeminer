@@ -42,7 +42,7 @@ if (BUILD_CLIENT)
         ${CMAKE_CURRENT_SOURCE_DIR}/fm_clientpackethandler.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/fm_clientpacketsender.cpp
 
-     	${CMAKE_CURRENT_SOURCE_DIR}/clientopcodes.cpp
+		${CMAKE_CURRENT_SOURCE_DIR}/clientopcodes.cpp
 		${CMAKE_CURRENT_SOURCE_DIR}/clientpackethandler.cpp
 		PARENT_SCOPE
 	)

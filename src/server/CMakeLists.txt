@@ -1,8 +1,12 @@
 file(GLOB common_server_HDRS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
+# fm:
+file(GLOB FM_SERVER_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/fm_*.cpp")
+# ===
 
 set(common_server_SRCS
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_key_value_cached.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_emerge_smart.cpp
+	# fm:
+	${FM_SERVER_SRCS}
+	# ===
 
 	${common_server_HDRS}
 	${CMAKE_CURRENT_SOURCE_DIR}/activeobjectmgr.cpp

@@ -2646,7 +2646,9 @@ void Server::SendActiveObjectRemoveAdd(RemoteClient *client, PlayerSAO *playersa
 
 	for (auto &it : removed_objects) {
 		const auto [gone, id] = it;
-		ServerActiveObject *obj = m_env->getActiveObject(id, true);
+		// fm: Retain the object while updating its client visibility state.
+		const auto obj = m_env->getActiveObjectShared(id, true);
+		// ===
 
 		pkt << id;
 
@@ -2665,7 +2667,9 @@ void Server::SendActiveObjectRemoveAdd(RemoteClient *client, PlayerSAO *playersa
 	pkt << static_cast<u16>(added_objects.size());
 
 	for (u16 id : added_objects) {
-		ServerActiveObject *obj = m_env->getActiveObject(id);
+		// fm: Retain the object while building its initialization packet.
+		const auto obj = m_env->getActiveObjectShared(id);
+		// ===
 		if (!obj) {
 			warningstream << FUNCTION_NAME << ": found NULL object id="
 				<< (int)id << std::endl;

@@ -42,6 +42,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include "server.h"
 #include "server/ban.h"
 #include "servermap.h"
+#include "util/timetaker.h"
 #include "settings.h"
 #include "util/directiontables.h"
 #include "serverenvironment.h"
@@ -143,6 +144,7 @@ MapBlockPtr Map::createBlankBlock(const v3pos_t &p)
 	block = createBlankBlockNoInsert(p);
 
 	m_blocks.insert_or_assign(p, block);
+	m_fm_block_journal.record(p);
 
 	return block;
 }
@@ -163,6 +165,7 @@ bool Map::insertBlock(MapBlockPtr block)
 
 	// Insert into container
 	m_blocks.insert_or_assign(block_p, block);
+	m_fm_block_journal.record(block_p);
 	return true;
 }
 
@@ -189,7 +192,8 @@ void Map::eraseBlock(const MapBlockPtr block)
 {
 	const auto block_p = block->getPos();
 	(*m_blocks_delete)[block] = 1;
-	m_blocks.erase(block_p);
+	if (m_blocks.erase(block_p))
+		m_fm_block_journal.record(block_p);
 #if ENABLE_THREADS && !HAVE_THREAD_LOCAL
 	const auto lock = unique_lock(m_block_cache_mutex);
 #endif
@@ -893,3 +897,36 @@ bool Map::isBlockOccluded(const v3pos_t &pos, const v3pos_t &cam_pos_nodes)
 	return true;
 }
 #endif
+
+// fm:
+MapBlockPtr ServerMap::emergeBlockPtr(v3s16 p, bool create_blank)
+{
+	TimeTaker timer("generateBlock");
+	MAP_NOTHREAD_LOCK(this);
+
+	{
+		auto block = getBlock(p, false, true);
+		if (block)
+			return block;
+	}
+
+	{
+		auto block = loadBlock(p);
+		if (block)
+			return block;
+	}
+
+	if (create_blank) {
+
+		return createBlankBlock(p);
+		/*
+		try {
+			MapSector *sector = createSector(v2s16(p.X, p.Z));
+			return sector->createBlankBlock(p.Y);
+		} catch (InvalidPositionException &e) {}
+*/
+	}
+
+	return NULL;
+}
+// ===

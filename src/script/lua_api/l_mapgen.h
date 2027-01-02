@@ -32,6 +32,9 @@ private:
 	// Earth projection conversions; use the active C++ mapgen geometry.
 	static int l_earth_pos_to_ll(lua_State *L);
 	static int l_earth_ll_to_pos(lua_State *L);
+	static int l_request_earth_mob_anchor_rebuild(lua_State *L);
+	static int l_cancel_earth_mob_anchor_rebuild(lua_State *L);
+	static int l_poll_earth_mob_anchor_rebuild(lua_State *L);
 
 	static int l_set_mapgen_y_bounds(lua_State *L);
 	// ===

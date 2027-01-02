@@ -306,8 +306,13 @@ bool MapDatabaseSQLite3::saveBlock(const v3s16 &pos, std::string_view data)
 	int col = bindPos(m_stmt_write, pos);
 	blob_to_sqlite(m_stmt_write, col, data);
 
-	SQLRES(sqlite3_step(m_stmt_write), SQLITE_DONE, "Failed to save block")
+	// fm:
+	// Reset even when SQLite reports a failed write; otherwise the prepared
+	// statement remains in its error state and prevents journal replay retries.
+	const int result = sqlite3_step(m_stmt_write);
 	sqlite3_reset(m_stmt_write);
+	SQLRES(result, SQLITE_DONE, "Failed to save block")
+	// ===
 
 	return true;
 }

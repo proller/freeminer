@@ -500,6 +500,11 @@ int ModApiMapgen::l_get_biome_name(lua_State *L)
 		return 0;
 
 	const Biome *b = (Biome *)bmgr->getRaw(biome_id);
+	// fm: A stale or invalid biome ID can reach this API through saved or
+	// mod-provided data. Return nil so habitat filters can apply their fallback.
+	if (!b || b->index == OBJDEF_INVALID_INDEX)
+		return 0;
+	// ===
 	lua_pushstring(L, b->name.c_str());
 
 	return 1;
@@ -2107,6 +2112,9 @@ void ModApiMapgen::Initialize(lua_State *L, int top)
 	API_FCT(get_ground_level);
 	API_FCT(earth_pos_to_ll);
 	API_FCT(earth_ll_to_pos);
+	API_FCT(request_earth_mob_anchor_rebuild);
+	API_FCT(cancel_earth_mob_anchor_rebuild);
+	API_FCT(poll_earth_mob_anchor_rebuild);
 	API_FCT(set_mapgen_y_bounds);
 	API_FCT(get_wind);
 	API_FCT(get_gravity);

@@ -3,6 +3,9 @@
 // Copyright (C) 2013 celeron55, Perttu Ahola <celeron55@gmail.com>
 
 #include "mapblock.h"
+// fm:
+#include "fm_mapblock_serialization.h"
+// ===
 
 #include <memory>
 #include <sstream>
@@ -445,10 +448,7 @@ void MapBlock::serialize(std::ostream &os_compressed, u8 version, bool disk, int
 
     // fm:
 	const auto lock = lock_shared_rec();
-	const auto light_points = m_light_points;
-	if (light_points && !light_points->empty()) {
-		flags |= (1 << 7);
-	}
+	const auto fm_serialization = captureFmSerializationData(flags, version, disk);
 	// ===
 
 	writeU8(os, flags);
@@ -534,26 +534,13 @@ void MapBlock::serialize(std::ostream &os_compressed, u8 version, bool disk, int
 	}
 
 	// fm:
-	if (flags & (1 << 7)) {
-		MSGPACK_PACKET_INIT((int)MAPBLOCK_DATA, 1);
-		PACK(MAPBLOCK_LIGHT_POINTS, *light_points);
-		os_raw << serializeString32(std::string_view{buffer.data(), buffer.size()});
-	}
+	writeFmSerializationData(os_raw, os, flags, fm_serialization);
 	// ===
 
 	if (version >= 29) {
 		// now compress the whole thing
 		compress(os_raw.str(), os_compressed, version, compression_level);
 	}
-}
-
-void MapBlock::serializeNetworkSpecific(std::ostream &os)
-{
-	int version = 3;
-	writeU8(os, version);
-	writeF1000(os, heat + heat_add); // deprecated heat
-	writeF1000(os, humidity + humidity_add); // deprecated humidity
-    writeV3F32(os, wind);
 }
 
 bool MapBlock::deSerialize(std::istream &in_compressed, u8 version, bool disk)
@@ -722,56 +709,13 @@ bool MapBlock::deSerialize(std::istream &in_compressed, u8 version, bool disk)
 		analyzeContent();
 	}
 
-    // fm:
-	if (flags & (1 << 7)) {
-		// size_t size = 0;
-		std::string data = deSerializeString32(is);
-		// size = data.size();
-		if (!data.empty()) {
-			msgpack::unpacked msg;
-			msgpack::unpack(msg, data.data(), data.size());
-			auto packet = msg.get().as<MsgpackPacket>();
-			const auto it = packet.find(MAPBLOCK_LIGHT_POINTS);
-				if (it != packet.end()) {
-					try {
-						// Publish complete light data at once, preserving active readers.
-						auto light_points = std::make_shared<light_points_t>();
-						it->second.convert(*light_points);
-						m_light_points = std::move(light_points);
-				} catch (const std::exception &ex) {
-					verbosestream << "MapBlock::deSerialize freeminer: pos=" << getPos()
-								  << " size=" << data.size()
-								  << " packet=" << packet.size() << " ex=" << ex.what()
-								  << std::endl;
-				}
-			}
-		}
-	}
-    // ===
+	// fm:
+	readFmSerializationData(is, flags, version, disk);
+	// ===
 
 	TRACESTREAM(<<"MapBlock::deSerialize "<<getPos()
 			<<": Done."<<std::endl);
 	return true;
-}
-
-void MapBlock::deSerializeNetworkSpecific(std::istream &is)
-{
-	try {
-		int version = readU8(is);
-		//const u8 version = readU8(is);
-		//if (version != 1)
-		//throw SerializationError("unsupported MapBlock version");
-		if (version >= 1) {
-			heat = readF1000(is);	  // deprecated heat
-			humidity = readF1000(is); // deprecated humidity
-		}
-		if (version >= 3) {
-			wind = readV3F32(is);
-		}
-	} catch (SerializationError &e) {
-		warningstream << "MapBlock::deSerializeNetworkSpecific(): Ignoring an error"
-					  << ": " << e.what() << std::endl;
-	}
 }
 
 bool MapBlock::storeActiveObject(u16 id)

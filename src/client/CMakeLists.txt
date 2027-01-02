@@ -25,20 +25,15 @@ endif()
 
 file(GLOB_RECURSE client_HDRS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
 
+# fm:
+file(GLOB FM_CLIENT_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/fm_*.cpp")
+list(FILTER FM_CLIENT_SRCS EXCLUDE REGEX "\\.inc\\.cpp$")
+list(APPEND FM_CLIENT_SRCS "${CMAKE_CURRENT_SOURCE_DIR}/render/fm_far_fog.cpp")
+# ===
+
 set(client_SRCS
 	# fm:
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp_chat.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp_http.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp_interaction.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp_validation.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp_world.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client_mcp.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_client.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_clientmap_far_fog.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_clientmap.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_far_container.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_farmesh.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/render/fm_far_fog.cpp
+	${FM_CLIENT_SRCS}
 	# ===
 	${client_HDRS}
 	${sound_SRCS}

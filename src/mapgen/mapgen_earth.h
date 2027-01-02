@@ -32,6 +32,7 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include <unordered_set>
 
 #include "earth/hgt.h"
+#include "earth/fm_earth_mob_anchors.h"
 #include "earth/voxelibre_metadata.h"
 #include "fm_earth_projection.h"
 #include "irrlichttypes.h"
@@ -150,6 +151,7 @@ public:
 	BlockMakeData *active_block_data = nullptr;
 	// Positions authored by the native railway generator in this chunk.
 	std::vector<v3pos_t> generated_rail_positions;
+	std::vector<fm_earth_mobs::Anchor> generated_mob_anchors;
 	using TileOverlayId = std::uint64_t;
 	bool queueGeneratedSign(std::optional<TileOverlayId> tile_id, const v3pos_t &pos,
 			const std::string &text);

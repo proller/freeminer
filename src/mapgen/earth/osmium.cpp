@@ -25,6 +25,9 @@
 #include <vector>
 #include "log.h"
 #include "mapgen/earth/arnis-cpp/src/element_processing/relation_area.h"
+// fm:
+#include "mapgen/earth/fm_earth_area_anchors.h"
+// ===
 #include "mapgen/earth/osmium-inl.h"
 #include "mapgen/earth/arnis-cpp/src/args.h"
 #include "mapgen/earth/fm_osm_relation_tags.h"
@@ -2252,14 +2255,542 @@ void generate_cached_arnis(
 		editor.set_geographic_anchor((area.min().lat() + area.max().lat()) * .5,
 				(area.min().lng() + area.max().lng()) * .5);
 	}
-	// fm: Consume the shared profiles by unmodified OSM way ID.
-	if (!arnis::generate_world(editor, chunk.elements, args, *chunk.flood_fill_cache,
-				*chunk.building_footprints, true, tile.prepared_buildings.get(),
-				tile.facade_job.get(), std::nullopt, tile.shared_bridges.get(),
-				&tile.overture_hints, &tile.elements))
-		// ===
+	// Consume the shared profiles by unmodified OSM way ID.
+	const bool generated = arnis::generate_world(editor, chunk.elements, args,
+			*chunk.flood_fill_cache, *chunk.building_footprints, true,
+			tile.prepared_buildings.get(), tile.facade_job.get(), std::nullopt,
+			tile.shared_bridges.get(), &tile.overture_hints, &tile.elements);
+	if (!generated)
 		errorstream << "Earth: Arnis world generation failed; check generation options "
 					   "and provider configuration\n";
+	// Export only explicitly pedestrian ways for the first pilot. A column
+	// with multiple walkable surfaces is ambiguous (for example a bridge over
+	// a path), so leave it for a route-aware exporter.
+	if (generated && !mg->projection.curved &&
+			(args.mode == arnis::GenerationMode::GeoTerrain ||
+					args.mode == arnis::GenerationMode::GeoOnly)) {
+		// fm: Export bounded schedule and semantic metadata for mapped venues.
+		const auto make_mob_anchor = [&](fm_earth_mobs::AnchorKind kind, char source_type,
+											 std::uint64_t source_id,
+											 const v3pos_t &position,
+											 const std::string &opening_hours = "",
+											 const std::string &route_id = "",
+											 fm_earth_mobs::WorkplaceKind workplace_kind =
+													 fm_earth_mobs::WorkplaceKind::None) {
+			const ll geographic = mg->pos_to_ll(position);
+			auto anchor = fm_earth_mobs::Anchor{kind, source_type, source_id, position,
+					geographic.lat, geographic.lon, {}, {}, workplace_kind};
+			if ((kind == fm_earth_mobs::AnchorKind::Park ||
+						kind == fm_earth_mobs::AnchorKind::FoodVenue ||
+						kind == fm_earth_mobs::AnchorKind::Workplace) &&
+					opening_hours.size() <= 128)
+				anchor.opening_hours = opening_hours;
+			if (route_id.size() <= 20)
+				anchor.route_id = route_id;
+			return anchor;
+		};
+		// ===
+		// fm: Capture bounded OSM topology for locally connected pedestrian ways.
+		std::unordered_map<std::uint64_t,
+				std::unordered_map<int, std::vector<std::uint64_t>>>
+				connected_routes;
+		const auto tagged = [](const std::string &value) {
+			return !value.empty() && value != "no" && value != "false" && value != "0";
+		};
+		const auto route_layer = [&](const auto &tags) {
+			const auto layer = tags.get("layer");
+			const auto bridge = tags.get("bridge");
+			const auto tunnel = tags.get("tunnel");
+			return fm_earth_mobs::pedestrianRouteLayer(
+					layer, tagged(bridge), tagged(tunnel));
+		};
+		std::size_t route_node_probes = 0;
+		for (const auto &element : chunk.elements) {
+			if (route_node_probes >= 4096)
+				break;
+			if (!element.is_way())
+				continue;
+			const auto &way = element.as_way();
+			const auto highway = way.tags.get("highway");
+			if ((highway != "footway" && highway != "pedestrian" && highway != "path") ||
+					arnis::road_detail::skips_highway(args.road_detail, way.tags) ||
+					way.tags.get("man_made") == "pier" ||
+					way.tags.get("access") == "private" ||
+					way.tags.get("access") == "no" || way.tags.get("foot") == "no" ||
+					arnis::highways::surface_palette_view(highway, way.tags).empty())
+				continue;
+			const int layer = route_layer(way.tags);
+			for (const auto &node : way.nodes) {
+				if (route_node_probes++ >= 4096)
+					break;
+				auto &routes = connected_routes[node.id][layer];
+				if (routes.size() < 8 &&
+						std::find(routes.begin(), routes.end(), way.id) == routes.end())
+					routes.push_back(way.id);
+			}
+		}
+		// ===
+		std::set<std::pair<std::uint64_t, int>> seen;
+		std::set<std::uint64_t> seen_node_ids;
+		std::size_t probes = 0;
+		for (const auto &element : chunk.elements) {
+			if (mg->generated_mob_anchors.size() >= 192 || probes >= 1024)
+				break;
+			if (!element.is_way())
+				continue;
+			const auto &way = element.as_way();
+			const auto highway = way.tags.get("highway");
+			// fm: Admit mapped bridge and tunnel ways when the rendered surface
+			// is unambiguous; site validation still rejects unsafe candidates.
+			if ((highway != "footway" && highway != "pedestrian" && highway != "path") ||
+					arnis::road_detail::skips_highway(args.road_detail, way.tags) ||
+					way.tags.get("man_made") == "pier" ||
+					way.tags.get("access") == "private" ||
+					way.tags.get("access") == "no" || way.tags.get("foot") == "no")
+				continue;
+			// ===
+			const auto palette = arnis::highways::surface_palette_view(highway, way.tags);
+			if (palette.empty())
+				continue;
+			const int layer = route_layer(way.tags);
+			for (const auto &node : way.nodes) {
+				if (mg->generated_mob_anchors.size() >= 192 || probes >= 1024)
+					break;
+				// fm: Keep exported positions inside the native mob and build range.
+				if (node.x < mg->node_min.X || node.x > mg->node_max.X ||
+						node.z < mg->node_min.Z || node.z > mg->node_max.Z ||
+						node.x < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+						node.x > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+						node.z < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+						node.z > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+						seen.count({node.id, layer}))
+					continue;
+				// ===
+				++probes;
+				const std::int64_t terrain_y = editor.get_ground_level(node.x, node.z);
+				// fm: Keep room for the standing node and clearance checks.
+				if (terrain_y < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT + 2 ||
+						terrain_y > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT - 2)
+					continue;
+				// ===
+				if (!fm_earth_mobs::ownsTerrainAnchor(
+							mg->node_min.Y, mg->node_max.Y, terrain_y))
+					continue;
+				std::optional<v3pos_t> candidate;
+				// The standing node belongs to this chunk; support and headroom
+				// may lie in its existing voxel halo at a vertical seam.
+				const auto min_y = std::max({std::int64_t(mg->vm->m_area.MinEdge.Y),
+						std::int64_t(mg->node_min.Y) - 1, terrain_y - 2});
+				const auto max_y = std::min({std::int64_t(mg->vm->m_area.MaxEdge.Y) - 2,
+						std::int64_t(mg->node_max.Y) - 1, terrain_y + 2});
+				for (std::int64_t sample_y = min_y; sample_y <= max_y; ++sample_y) {
+					const pos_t y = static_cast<pos_t>(sample_y);
+					const v3pos_t floor(node.x, y, node.z);
+					const MapNode floor_node = mg->vm->getNodeNoExNoEmerge(floor);
+					const auto &def = mg->ndef->get(floor_node);
+					if (floor_node.getContent() == CONTENT_IGNORE || !def.walkable ||
+							def.damage_per_second || def.liquid_type != LIQUID_NONE ||
+							std::none_of(palette.begin(), palette.end(),
+									[&](const auto &block) {
+										return block.id() != CONTENT_AIR &&
+											   block.id() != CONTENT_IGNORE &&
+											   block.id() == floor_node.getContent();
+									}) ||
+							mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 1, 0))
+											.getContent() != CONTENT_AIR ||
+							mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 2, 0))
+											.getContent() != CONTENT_AIR)
+						continue;
+					if (candidate) {
+						candidate.reset();
+						break;
+					}
+					candidate = floor + v3pos_t(0, 1, 0);
+				}
+				if (candidate) {
+					seen.emplace(node.id, layer);
+					// fm: Keep street segments tied to their source way so routing
+					// does not rank destinations from a different bridge deck.
+					const bool first_layer = seen_node_ids.insert(node.id).second;
+					const char source_type = first_layer ? 'n' : 'w';
+					const std::uint64_t source_id = first_layer ? node.id : way.id;
+					auto anchor = make_mob_anchor(fm_earth_mobs::AnchorKind::Street,
+							source_type, source_id, *candidate, "",
+							std::to_string(way.id));
+					anchor.source_node_id = node.id;
+					const auto routes = connected_routes.find(node.id);
+					anchor.route_layer = layer;
+					if (routes != connected_routes.end()) {
+						const auto layer_routes = routes->second.find(layer);
+						if (layer_routes != routes->second.end()) {
+							for (const auto route_id : layer_routes->second) {
+								if (anchor.connected_route_ids.size() == 8)
+									break;
+								anchor.connected_route_ids.push_back(route_id);
+							}
+						}
+					}
+					if (std::find(anchor.connected_route_ids.begin(),
+								anchor.connected_route_ids.end(),
+								way.id) == anchor.connected_route_ids.end()) {
+						if (anchor.connected_route_ids.size() == 8)
+							anchor.connected_route_ids.pop_back();
+						anchor.connected_route_ids.push_back(way.id);
+					}
+					mg->generated_mob_anchors.push_back(std::move(anchor));
+					// ===
+				}
+			}
+		}
+		std::unordered_set<std::uint64_t> seen_pastures;
+		std::size_t pasture_probes = 0;
+		for (const auto &element : chunk.elements) {
+			if (mg->generated_mob_anchors.size() >= 224 || pasture_probes >= 256)
+				break;
+			if (!element.is_way())
+				continue;
+			const auto &way = element.as_way();
+			if ((way.tags.get("landuse") != "meadow" &&
+						way.tags.get("meadow") != "pasture" &&
+						way.tags.get("natural") != "grassland") ||
+					way.nodes.size() < 4 || seen_pastures.count(way.id) ||
+					way.nodes.front().x != way.nodes.back().x ||
+					way.nodes.front().z != way.nodes.back().z)
+				continue;
+			++pasture_probes;
+			const auto centroid = fm_earth_mobs::areaCentroid(way.nodes);
+			if (!centroid || !fm_earth_mobs::areaContains(
+									 way.nodes, centroid->first, centroid->second))
+				continue;
+			const auto x = static_cast<pos_t>(std::llround(centroid->first));
+			const auto z = static_cast<pos_t>(std::llround(centroid->second));
+			// fm: Keep pasture anchors inside the native mob and build range.
+			const std::int64_t x64 = x;
+			const std::int64_t z64 = z;
+			if (x < mg->node_min.X || x > mg->node_max.X || z < mg->node_min.Z ||
+					z > mg->node_max.Z ||
+					x64 < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+					x64 > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+					z64 < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+					z64 > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+					!fm_earth_mobs::areaContains(way.nodes, x, z))
+				continue;
+			// ===
+			const std::int64_t terrain_y = editor.get_ground_level(x, z);
+			// fm: Preserve standing clearance at the vertical mob envelope edges.
+			if (terrain_y < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT + 2 ||
+					terrain_y > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT - 2 ||
+					!fm_earth_mobs::ownsTerrainAnchor(
+							mg->node_min.Y, mg->node_max.Y, terrain_y))
+				continue;
+			// ===
+			std::optional<v3pos_t> candidate;
+			const auto min_y = std::max({std::int64_t(mg->vm->m_area.MinEdge.Y),
+					std::int64_t(mg->node_min.Y) - 1, terrain_y - 2});
+			const auto max_y = std::min({std::int64_t(mg->vm->m_area.MaxEdge.Y) - 2,
+					std::int64_t(mg->node_max.Y) - 1, terrain_y + 2});
+			for (std::int64_t sample_y = min_y; sample_y <= max_y; ++sample_y) {
+				const v3pos_t floor(x, static_cast<pos_t>(sample_y), z);
+				const auto &def = mg->ndef->get(mg->vm->getNodeNoExNoEmerge(floor));
+				if (!def.walkable || def.damage_per_second ||
+						def.liquid_type != LIQUID_NONE ||
+						def.name.find("grass") == std::string::npos ||
+						mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 1, 0))
+										.getContent() != CONTENT_AIR ||
+						mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 2, 0))
+										.getContent() != CONTENT_AIR)
+					continue;
+				if (candidate) {
+					candidate.reset();
+					break;
+				}
+				candidate = floor + v3pos_t(0, 1, 0);
+			}
+			if (candidate) {
+				seen_pastures.insert(way.id);
+				mg->generated_mob_anchors.push_back(make_mob_anchor(
+						fm_earth_mobs::AnchorKind::Pasture, 'w', way.id, *candidate));
+			}
+		}
+		// Workplaces and food venues use the nearest generated pedestrian
+		// surface as a safe outdoor approach. The Lua consumer still rechecks
+		// support, clearance, protection, occupancy, and route reachability.
+		std::unordered_set<std::string> seen_semantic_sources;
+		std::size_t food_venue_count = 0;
+		std::size_t workplace_count = 0;
+		// fm: Keep mapped park destinations independently bounded.
+		std::size_t park_count = 0;
+		// ===
+		// fm: Attach bounded schedule metadata to the mapped food anchor.
+		const auto export_approach = [&](fm_earth_mobs::AnchorKind kind,
+											 std::size_t &count, char source_type,
+											 std::uint64_t source_id, pos_t x, pos_t z,
+											 const std::string &opening_hours,
+											 fm_earth_mobs::WorkplaceKind workplace_kind =
+													 fm_earth_mobs::WorkplaceKind::None) {
+			if (mg->generated_mob_anchors.size() >= 256 || count >= 32 ||
+					x < mg->node_min.X || x > mg->node_max.X || z < mg->node_min.Z ||
+					z > mg->node_max.Z)
+				return;
+			const std::int64_t terrain_y = editor.get_ground_level(x, z);
+			// fm: Bound semantic approaches to the native mob envelope.
+			if (terrain_y < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT + 2 ||
+					terrain_y > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT - 2 ||
+					!fm_earth_mobs::ownsTerrainAnchor(
+							mg->node_min.Y, mg->node_max.Y, terrain_y) ||
+					!seen_semantic_sources
+							 .insert(std::to_string(static_cast<unsigned int>(kind)) +
+									 ":" + std::string(1, source_type) +
+									 std::to_string(source_id))
+							 .second)
+				return;
+			// ===
+			const fm_earth_mobs::Anchor *approach = nullptr;
+			std::int64_t nearest_distance2 = 25 * 25 + 1;
+			for (const auto &anchor : mg->generated_mob_anchors) {
+				if (anchor.kind != fm_earth_mobs::AnchorKind::Street)
+					continue;
+				const std::int64_t dx = std::int64_t(anchor.position.X) - x;
+				const std::int64_t dz = std::int64_t(anchor.position.Z) - z;
+				const std::int64_t distance2 = dx * dx + dz * dz;
+				if (distance2 < nearest_distance2) {
+					nearest_distance2 = distance2;
+					approach = &anchor;
+				}
+			}
+			if (approach) {
+				mg->generated_mob_anchors.push_back(
+						make_mob_anchor(kind, source_type, source_id, approach->position,
+								opening_hours, approach->route_id, workplace_kind));
+				++count;
+			}
+		};
+		// ===
+		for (const auto &element : chunk.elements) {
+			// fm: Include park quota when bounding semantic anchor export.
+			if (mg->generated_mob_anchors.size() >= 256 ||
+					(food_venue_count >= 32 && workplace_count >= 32 && park_count >= 32))
+				break;
+			// ===
+			if (!element.is_node() && !element.is_way())
+				continue;
+			const arnis::tags_t &tags = element.is_node()
+												? element.as_node().tags.read_view()
+												: element.as_way().tags;
+			const auto amenity = tags.get("amenity");
+			const auto shop = tags.get("shop");
+			const auto office = tags.get("office");
+			const auto landuse = tags.get("landuse");
+			// fm: Admit public transit approaches as bounded commute destinations.
+			const auto railway = tags.get("railway");
+			const auto public_transport = tags.get("public_transport");
+			const bool is_transit =
+					railway == "station" || railway == "halt" || railway == "tram_stop" ||
+					public_transport == "station" || amenity == "bus_station";
+			// ===
+			const bool is_marketplace = amenity == "marketplace";
+			// fm: Export only public pedestrian park approaches.
+			const auto leisure = tags.get("leisure");
+			const bool is_farm_work = landuse == "farmland";
+			const auto access = tags.get("access");
+			const bool is_public_park =
+					(leisure == "park" || leisure == "recreation_ground" ||
+							leisure == "garden") &&
+					access != "private" && access != "no" && tags.get("foot") != "no";
+			// ===
+			const bool serves_food = amenity == "cafe" || amenity == "restaurant" ||
+									 amenity == "fast_food" || amenity == "food_court" ||
+									 shop == "bakery";
+			const bool is_workplace =
+					!office.empty() || !shop.empty() || amenity == "school" ||
+					amenity == "university" || amenity == "hospital" ||
+					amenity == "clinic" || amenity == "doctors" || amenity == "dentist" ||
+					amenity == "library" || amenity == "post_office" ||
+					amenity == "marketplace" || serves_food || is_transit;
+			// fm: Parks and farmland are eligible outdoor destinations.
+			if (!serves_food && !is_workplace && !is_public_park && !is_farm_work)
+				continue;
+			// ===
+			// fm: Preserve only a small, stable set of work categories for citizens.
+			auto workplace_kind = fm_earth_mobs::WorkplaceKind::Retail;
+			if (is_transit)
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Transit;
+			else if (is_marketplace)
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Market;
+			else if (serves_food)
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Food;
+			else if (amenity == "school" || amenity == "university")
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Education;
+			else if (amenity == "hospital" || amenity == "clinic" ||
+					 amenity == "doctors" || amenity == "dentist")
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Healthcare;
+			else if (amenity == "library" || amenity == "post_office")
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Civic;
+			else if (!office.empty())
+				workplace_kind = fm_earth_mobs::WorkplaceKind::Office;
+			// ===
+			// fm: Pass the bounded OSM venue schedule into its food anchor.
+			const auto export_feature = [&](char source_type, std::uint64_t source_id,
+												pos_t x, pos_t z) {
+				// fm: Validate a generated field before exporting its pedestrian approach.
+				if (is_farm_work) {
+					if (!element.is_way())
+						return;
+					const auto &way = element.as_way();
+					const auto centroid = fm_earth_mobs::areaCentroid(way.nodes);
+					if (!centroid || !fm_earth_mobs::areaContains(way.nodes,
+											 centroid->first, centroid->second))
+						return;
+					x = static_cast<pos_t>(std::llround(centroid->first));
+					z = static_cast<pos_t>(std::llround(centroid->second));
+					if (!fm_earth_mobs::areaContains(way.nodes, x, z))
+						return;
+					bool valid_field_floor = false;
+					const std::int64_t terrain_y = editor.get_ground_level(x, z);
+					const auto min_y = std::max({std::int64_t(mg->vm->m_area.MinEdge.Y),
+							std::int64_t(mg->node_min.Y) - 1, terrain_y - 2});
+					const auto max_y =
+							std::min({std::int64_t(mg->vm->m_area.MaxEdge.Y) - 2,
+									std::int64_t(mg->node_max.Y) - 1, terrain_y + 2});
+					for (std::int64_t sample_y = min_y; sample_y <= max_y; ++sample_y) {
+						const v3pos_t floor(x, static_cast<pos_t>(sample_y), z);
+						const MapNode floor_node = mg->vm->getNodeNoExNoEmerge(floor);
+						const auto &def = mg->ndef->get(floor_node);
+						if (floor_node.getContent() != CONTENT_IGNORE && def.walkable &&
+								!def.damage_per_second &&
+								def.liquid_type == LIQUID_NONE &&
+								(def.name.find("soil") != std::string::npos ||
+										def.name.find("farmland") != std::string::npos ||
+										def.name.find("dirt") != std::string::npos)) {
+							valid_field_floor = true;
+							break;
+						}
+					}
+					if (!valid_field_floor)
+						return;
+					export_approach(fm_earth_mobs::AnchorKind::Workplace, workplace_count,
+							source_type, source_id, x, z, tags.get("opening_hours"),
+							fm_earth_mobs::WorkplaceKind::Farm);
+					return;
+				}
+				// ===
+				// fm: Park approaches share the bounded terrain and street checks.
+				if (is_public_park)
+					export_approach(fm_earth_mobs::AnchorKind::Park, park_count,
+							source_type, source_id, x, z, tags.get("opening_hours"));
+				// ===
+				if (serves_food)
+					export_approach(fm_earth_mobs::AnchorKind::FoodVenue,
+							food_venue_count, source_type, source_id, x, z,
+							tags.get("opening_hours"));
+				if (is_workplace)
+					export_approach(fm_earth_mobs::AnchorKind::Workplace, workplace_count,
+							source_type, source_id, x, z, tags.get("opening_hours"),
+							workplace_kind);
+			};
+			// ===
+			if (element.is_node()) {
+				const auto &node = element.as_node();
+				export_feature('n', node.id, node.x, node.z);
+			} else {
+				const auto &way = element.as_way();
+				if (way.nodes.empty())
+					continue;
+				std::int64_t x_sum = 0;
+				std::int64_t z_sum = 0;
+				for (const auto &node : way.nodes) {
+					x_sum += node.x;
+					z_sum += node.z;
+				}
+				const auto count = static_cast<std::int64_t>(way.nodes.size());
+				export_feature('w', way.id, static_cast<pos_t>(x_sum / count),
+						static_cast<pos_t>(z_sum / count));
+			}
+		}
+		// fm: Publish bounded terrestrial shore approaches for wetland birds and
+		// gulls. Anchors are hints only; the server rechecks adjacent water,
+		// collision, habitat, climate, protection, and physical occupancy.
+		std::set<std::string> seen_shore_candidates;
+		std::size_t shore_count = 0;
+		for (const auto &element : chunk.elements) {
+			if (mg->generated_mob_anchors.size() >= 256 || shore_count >= 16)
+				break;
+			if (!element.is_way())
+				continue;
+			const auto &way = element.as_way();
+			const auto natural = way.tags.get("natural");
+			const auto water = way.tags.get("water");
+			const bool coast = natural == "coastline";
+			const bool wetland = !way.tags.get("wetland").empty() ||
+								 (natural == "water" && water != "salt" &&
+										 water != "sea" && water != "saltwater");
+			if (!coast && !wetland)
+				continue;
+			const auto kind = coast ? fm_earth_mobs::AnchorKind::Coast
+									: fm_earth_mobs::AnchorKind::Wetland;
+			for (const auto &node : way.nodes) {
+				if (shore_count >= 16 || mg->generated_mob_anchors.size() >= 256)
+					break;
+				static constexpr int offsets[][2] = {
+						{2, 0},
+						{-2, 0},
+						{0, 2},
+						{0, -2},
+						{0, 0},
+						{2, 2},
+						{-2, 2},
+						{2, -2},
+						{-2, -2},
+				};
+				for (const auto &offset : offsets) {
+					const std::int64_t x64 = std::int64_t(node.x) + offset[0];
+					const std::int64_t z64 = std::int64_t(node.z) + offset[1];
+					if (x64 < mg->node_min.X || x64 > mg->node_max.X ||
+							z64 < mg->node_min.Z || z64 > mg->node_max.Z ||
+							x64 < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+							x64 > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+							z64 < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT ||
+							z64 > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT)
+						continue;
+					const pos_t x = static_cast<pos_t>(x64);
+					const pos_t z = static_cast<pos_t>(z64);
+					const std::int64_t terrain_y = editor.get_ground_level(x, z);
+					if (terrain_y < -fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT + 2 ||
+							terrain_y > fm_earth_mobs::MOB_ANCHOR_POSITION_LIMIT - 2 ||
+							!fm_earth_mobs::ownsTerrainAnchor(
+									mg->node_min.Y, mg->node_max.Y, terrain_y))
+						continue;
+					std::optional<v3pos_t> candidate;
+					for (std::int64_t y = terrain_y - 1; y <= terrain_y + 1; ++y) {
+						const v3pos_t floor(x, static_cast<pos_t>(y), z);
+						const MapNode floor_node = mg->vm->getNodeNoExNoEmerge(floor);
+						const auto &def = mg->ndef->get(floor_node);
+						if (floor_node.getContent() == CONTENT_IGNORE || !def.walkable ||
+								def.damage_per_second || def.liquid_type != LIQUID_NONE ||
+								mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 1, 0))
+												.getContent() != CONTENT_AIR ||
+								mg->vm->getNodeNoExNoEmerge(floor + v3pos_t(0, 2, 0))
+												.getContent() != CONTENT_AIR)
+							continue;
+						candidate = floor + v3pos_t(0, 1, 0);
+						break;
+					}
+					if (!candidate)
+						continue;
+					const std::string key = std::to_string(candidate->X) + ":" +
+											std::to_string(candidate->Y) + ":" +
+											std::to_string(candidate->Z);
+					if (!seen_shore_candidates.insert(key).second)
+						break;
+					mg->generated_mob_anchors.push_back(
+							make_mob_anchor(kind, 'n', node.id, *candidate));
+					++shore_count;
+					break;
+				}
+			}
+		}
+		// ===
+	}
 	if (editor.native_rail_network) {
 		for (auto id : editor.native_generated_rails) {
 			const auto it = editor.native_rail_network->plans.find(id);

@@ -53,7 +53,9 @@ public:
 
 	TPtr getActiveObject(u16 id)
 	{
-		//const auto lock = m_active_objects.lock_shared_rec(); //prelock
+		// fm: Keep the map locked until its shared pointer has been copied.
+		const auto lock = m_active_objects.lock_shared_rec();
+		// ===
 		return m_active_objects.get(id);
 	}
 

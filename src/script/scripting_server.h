@@ -13,6 +13,9 @@
 #include "cpp_api/s_server.h"
 #include "cpp_api/s_security.h"
 #include "cpp_api/s_async.h"
+// fm:
+#include "lua_api/fm_l_mob.h"
+// ===
 
 struct PackedValue;
 
@@ -30,7 +33,10 @@ class ServerScripting:
 		public ScriptApiNode,
 		public ScriptApiPlayer,
 		public ScriptApiServer,
-		public ScriptApiSecurity
+	// fm:
+	public ScriptApiSecurity,
+	public ScriptApiFmMob
+	// ===
 {
 public:
 	ServerScripting(Server* server);

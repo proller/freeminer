@@ -1,8 +1,12 @@
 file(GLOB common_SCRIPT_LUA_API_HDRS "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
+# fm:
+file(GLOB FM_LUA_API_SRCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/fm_*.cpp")
+# ===
 
 set(common_SCRIPT_LUA_API_SRCS
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_l_key_value_storage.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/fm_l_mapgen.cpp
+	# fm:
+	${FM_LUA_API_SRCS}
+	# ===
 
 	${common_SCRIPT_LUA_API_HDRS}
 	${CMAKE_CURRENT_SOURCE_DIR}/l_areastore.cpp

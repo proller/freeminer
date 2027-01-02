@@ -38,6 +38,7 @@ void MapBlock::setNode(const v3pos_t &p, const MapNode &n, bool important)
 	const auto &f0 = nodedef->get(data[index].getContent());
 
 	data[index] = n;
+	m_fm_terrain.touch();
 
 	modified_light light = modified_light_no;
 	if (f0.light_propagates != f1.light_propagates ||
@@ -186,6 +187,7 @@ void MapBlock::setNodeNoLock(v3pos_t p, MapNode n, bool important)
 {
 	expandNodesIfNeeded();
 	data[p.Z * zstride + p.Y * ystride + p.X] = n;
+	m_fm_terrain.touch();
 	raiseModified(MOD_STATE_WRITE_NEEDED, MOD_REASON_SET_NODE, important);
 }
 

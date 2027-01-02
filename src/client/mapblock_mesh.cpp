@@ -274,7 +274,7 @@ u16 getSmoothLightSolid(const v3s16 &p, const v3s16 &face_dir, const v3s16 &corn
 				p + face_dir * data->fscale, corner - 2 * face_dir, data);
 		if (r)
 			return r;
-		return  getSmoothLightTransparent(p + face_dir, corner - 2 * face_dir, data);
+	return getSmoothLightTransparent(p + face_dir, corner - 2 * face_dir, data);
 	}
 	
 	return getSmoothLightTransparent(p + face_dir * data->fscale, corner - 2 * face_dir, data);

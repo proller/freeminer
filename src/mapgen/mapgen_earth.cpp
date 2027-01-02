@@ -1797,6 +1797,7 @@ maps_holder_t::~maps_holder_t()
 void MapgenEarth::makeChunk(BlockMakeData *data)
 {
 	generated_rail_positions.clear();
+	generated_mob_anchors.clear();
 	// Pre-conditions
 	assert(data->vmanip);
 	assert(data->nodedef);
@@ -1818,6 +1819,9 @@ void MapgenEarth::makeChunk(BlockMakeData *data)
 	blockseed = getBlockSeed2(full_node_min, seed);
 	const auto finish_generation = [this]() {
 		fm_notify_arnis_rails(gennotify, generated_rail_positions);
+		if (!generated_mob_anchors.empty())
+			gennotify.setCustom("freeminer:earth_mob_anchors",
+					fm_earth_mobs::serializeAnchors(generated_mob_anchors));
 		this->generating = false;
 		this->active_block_data = nullptr;
 	};

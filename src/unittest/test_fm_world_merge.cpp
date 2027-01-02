@@ -45,6 +45,7 @@ public:
 	void testLightSelectionOrder();
 	void testBrighterLightSurvives();
 	void testLightOnlyBlockPersistence(IGameDef *gamedef);
+	void testFreeminerBlockExtensions(IGameDef *gamedef);
 	void testIdleDrain(IGameDef *gamedef);
 	void testLightingRepairFromDisk();
 	void testFailedLightingFallback(IGameDef *gamedef);
@@ -78,6 +79,7 @@ void TestFmWorldMerge::runTests(IGameDef *gamedef)
 	TEST(testLightSelectionOrder);
 	TEST(testBrighterLightSurvives);
 	TEST(testLightOnlyBlockPersistence, gamedef);
+	TEST(testFreeminerBlockExtensions, gamedef);
 	TEST(testIdleDrain, gamedef);
 	TEST(testLightingRepairFromDisk);
 	TEST(testFailedLightingFallback, gamedef);
@@ -636,6 +638,29 @@ void TestFmWorldMerge::testEnclosedFarDetail(IGameDef *gamedef, bool aggressive)
 				t_CONTENT_STONE);
 		if (!sealed)
 			UASSERT(merged->m_light_points->contains(block->getPosRelative() + lamp));
+	}
+}
+
+void TestFmWorldMerge::testFreeminerBlockExtensions(IGameDef *gamedef)
+{
+	MapBlock original({}, gamedef);
+	original.fill(MapNode(CONTENT_AIR));
+	original.setGenerated(true);
+	original.m_light_points->emplace(v3pos_t(2, 2, 2), 123);
+	const std::string payload("native\0journal", 14);
+	UASSERT(original.setStoredStaticData(payload));
+
+	for (bool disk : {false, true}) {
+		std::stringstream serialized;
+		original.serialize(serialized, 29, disk, -1);
+		MapBlock restored({}, gamedef);
+		UASSERT(restored.deSerialize(serialized, 29, disk));
+		UASSERT(*restored.m_light_points == *original.m_light_points);
+		UASSERTEQ(std::string, restored.getStoredStaticData(), disk ? payload : "");
+		UASSERT(restored.getFmMobTerrainIdentity() != original.getFmMobTerrainIdentity());
+		const auto revision = restored.getFmMobTerrainRevision();
+		restored.setNode(v3pos_t(1, 1, 1), MapNode(CONTENT_AIR), true);
+		UASSERT(restored.getFmMobTerrainRevision() > revision);
 	}
 }
 

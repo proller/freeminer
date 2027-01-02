@@ -2,6 +2,7 @@
 set(freeminer_mapgen_SRCS
 	${freeminer_mapgen_SRCS}
 	${CMAKE_CURRENT_SOURCE_DIR}/fm_mg_biome.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/fm_mapgen_visible.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/earth/hgt.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/earth/http.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/mapgen_earth.cpp

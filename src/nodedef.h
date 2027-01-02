@@ -662,6 +662,7 @@ public:
 	virtual void msgpack_pack(msgpack::packer<msgpack::sbuffer> &pk) const;
 	virtual void msgpack_unpack(msgpack::object o);
     virtual ~NodeDefManager() = default;
+	bool fm_add_flower_group(content_t id);
 	// ===
 
 

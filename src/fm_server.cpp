@@ -56,6 +56,9 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 #include "serverenvironment.h"
 #include "threading/ThreadPool.h"
 #include "util/timetaker.h"
+// fm:
+#include "server/fm_worker_budget.h"
+// ===
 
 ServerThreadBase::ServerThreadBase(Server *server, const std::string &name,
 		int priority) : thread_vector{name, 2}, m_server{server}
@@ -1097,11 +1100,13 @@ std::future<void> Server::enqueueAsyncTask(std::function<void()> task)
 		throw std::runtime_error("server async task pool is stopping");
 
 	if (!m_async_pool) {
-		s16 threads = 2;
-		g_settings->getS16NoEx("server_async_threads", threads);
-		threads = std::clamp<s16>(threads, 1, 32);
+		// fm:
+		const auto worker_counts = fm_worker_budget::resolve();
+		s16 threads = static_cast<s16>(worker_counts.server_async);
+		// ===
 		m_async_pool = std::make_unique<progschj::ThreadPool>(threads);
-		actionstream << "Server async task pool started with " << threads << " thread(s)."
+		actionstream << "Server async task pool started with " << threads
+					 << " thread(s), shared worker limit " << worker_counts.limit << "."
 					 << std::endl;
 	}
 

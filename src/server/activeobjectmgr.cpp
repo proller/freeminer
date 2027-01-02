@@ -11,10 +11,6 @@
 namespace server
 {
 
-void ActiveObjectMgr::deferDelete(const ServerActiveObjectPtr& obj) {
-	obj->markForRemoval();
-	m_objects_to_delete.emplace_back(obj);
-}
 
 ActiveObjectMgr::~ActiveObjectMgr()
 {

@@ -525,51 +525,8 @@ int ModApiEnv::l_add_node_level(lua_State *L)
 // freeze_melt(pos, direction)
 // pos = {x=num, y=num, z=num}
 // direction: -1 (freeze), 1 (melt)
-int ModApiEnv::l_freeze_melt(lua_State *L)
-{
-	GET_ENV_PTR;
-
-	v3pos_t pos = read_v3pos(L, 1);
-	int direction = 1;
-	s16 fast = 0;
-
-	if(lua_isnumber(L, 2))
-		direction = lua_tonumber(L, 2);
-	if(lua_isnumber(L, 3))
-		fast = lua_tonumber(L, 3);
-	MapNode n = env->getMap().getNode(pos);
-	if(n.getContent() == CONTENT_IGNORE){
-		lua_pushnumber(L, 0);
-		return 1;
-	}
-	lua_pushnumber(L, n.freeze_melt(env->getGameDef()->ndef(), direction));
-	env->swapNode(pos, n, fast);
-	return 1;
-}
 
 // get_surface(basepos,yoffset,walkable_only=false)
-int ModApiEnv::l_get_surface(lua_State *L)
-{
-	GET_ENV_PTR;
-
-	v3pos_t basepos = read_v3pos(L, 1);
-	int max_y = luaL_checkint(L, 2);
-	bool walkable_only = false;
-
-	if (!lua_isnil(L,3)) {
-		walkable_only = lua_toboolean(L, -1);
-	}
-
-	int result = env->getServerMap().getSurface(basepos, max_y, walkable_only);
-
-	if (result >= basepos.Y) {
-		lua_pushnumber(L,result);
-		return 1;
-	}
-
-	lua_pushnil(L);
-	return 1;
-}
 
 
 int ModApiEnv::l_get_node_boxes(lua_State *L)

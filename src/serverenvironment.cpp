@@ -6,14 +6,13 @@
 #include "config.h"
 #include "contrib/fallingsao.h"
 #include "contrib/itemsao.h"
+#include "server/fm_mob_environment.h"
+#include <unordered_map>
 #include "environment.h"
-#include "mapgen/fm_earth_gravity.h"
-#include "mapgen/mapgen_earth.h"
 #if USE_ROCKSDB
 #include "database/database-rocksdb.h"
 #endif
 // ===
-
 #include <algorithm>
 #include <iterator>
 #include <stack>
@@ -180,64 +179,33 @@ void ActiveBlockList::update(std::vector<PlayerSAO*> &active_players,
 void OnMapblocksChangedReceiver::onMapEditEvent(const MapEditEvent &event)
 {
 	assert(receiving);
-	for (const v3s16 &p : event.modified_blocks) {
+	// fm: Serialize concurrent map events and the environment's drain.
+	std::lock_guard<std::mutex> lock(modified_blocks_mutex);
+	for (const auto &p : event.modified_blocks) {
 		modified_blocks.insert(p);
 	}
+	// ===
 }
 
 /*
 	ServerEnvironment
 */
 
-ServerEnvironment::ServerEnvironment(std::unique_ptr<ServerMap> map,
-		Server *server, MetricsBackend *mb):
+ServerEnvironment::ServerEnvironment(
+		std::unique_ptr<ServerMap> map,
+		Server *server, MetricsBackend *mb) :
 	Environment(server),
-
-	m_abmhandler(this),
-	m_circuit(server->getScriptIface(), map.get(), server->ndef(), server->m_path_world),
-	blocks_with_abm(server->m_path_world, "abm_world"),
-
-	m_map(std::move(map)),
+		m_abmhandler(this), m_circuit(server->getScriptIface(), map.get(), server->ndef(),
+									server->m_path_world),
+		blocks_with_abm(server->m_path_world, "abm_world"),
+	m_map(std::move(map)), m_mobs(std::make_unique<FmMobEnvironment>(*this)),
 	m_script(server->getScriptIface()),
 	m_server(server)
 {
-
-    // fm:
-	// Initialize the falling-object gravity cache before the first step.
-	m_falling_gravity = v3f(0.0f, -g_settings->getFloat("movement_gravity") * BS, 0.0f);
-	float background = g_settings->getFloat("movement_gravity");
-	std::string background_setting;
-	if (m_map && m_map->settings_mgr.getMapSetting("gravity_background", &background_setting) &&
-			!FmGravityField::parseBackground(background_setting, background))
-		warningstream << "Invalid gravity_background; using movement_gravity" << std::endl;
-	m_falling_gravity = v3f(0.0f, -background * BS, 0.0f);
-	m_gravity_background = background != 0.0f;
-	std::string gravity_sources;
-	const bool gravity_sources_configured =
-			g_settings->getNoEx("gravity_sources", gravity_sources);
-	if (!gravity_sources_configured && m_map) {
-		std::unique_ptr<MapgenParams> params(m_map->settings_mgr.makeMapgenParamsCopy());
-		if (params && params->mgtype == MAPGEN_EARTH) {
-			const auto *earth = static_cast<const MapgenEarthParams *>(params.get());
-			if (const auto source = fm_earth::defaultGravitySource(earth->params))
-				gravity_sources = *source;
-		}
-	}
-	if (!m_gravity_field.setSources(gravity_sources))
-		warningstream << "Invalid gravity_sources; ignoring point sources" << std::endl;
-	m_use_weather = g_settings->getBool("weather");
-	m_use_weather_biome = g_settings->getBool("weather_biome");
-
-	// Init custom SAO
-	v3f nullpos;
-	//epixel::Creature* c = new epixel::Creature(NULL, nullpos, "", "");
-	epixel::ItemSAO* i = new epixel::ItemSAO(this, nullpos, "", "");
-	epixel::FallingSAO* f = new epixel::FallingSAO(this, nullpos, "", "");
-	//delete c;
-	delete i;
-	delete f;
-
-
+	// fm:
+	fmInitEnvironmentSettings();
+	m_mobs->initializeMobEnvironment();
+	// ===
 	m_cache_active_block_mgmt_interval = g_settings->getFloat("active_block_mgmt_interval");
 	m_cache_abm_interval = rangelim(g_settings->getFloat("abm_interval"), 0.1f, 30);
 	m_cache_nodetimer_interval = rangelim(g_settings->getFloat("nodetimer_interval"), 0.1f, 1);
@@ -331,6 +299,9 @@ void ServerEnvironment::init()
 
 void ServerEnvironment::deactivateBlocksAndObjects()
 {
+	// fm:
+	m_mobs->shutdownMobEnvironment();
+	// ===
 	// Prevent any funny business from happening in case further callbacks
 	// try to add new objects.
 	m_shutting_down = true;
@@ -346,8 +317,11 @@ ServerEnvironment::~ServerEnvironment()
 {
 	assert(m_active_blocks.size() == 0); // deactivateBlocksAndObjects does this
 
+	// fm:
+	m_mobs->clearMobEnvironmentSnapshots();
+	// ===
 	removeRemovedObjects(50000);
-	// fm: Deferred removals retain objects that still need the environment and Lua.
+	// Deferred removals retain objects that still need the environment and Lua.
 	if (m_script) {
 		for (;;) {
 			decltype(m_script->postponed)::full_type events;
@@ -361,9 +335,11 @@ ServerEnvironment::~ServerEnvironment()
 				event();
 		}
 	}
+	// Destroy any objects left by an abnormal shutdown while their Lua entity
+	// registrations and environment are still available.
+	m_ao_manager.clear();
 	m_script = nullptr;
 	// ===
-
 	// Drop/delete map
 	m_map.reset();
 
@@ -372,17 +348,14 @@ ServerEnvironment::~ServerEnvironment()
 		delete m_abm.abm;
 	}
 
-
 	m_abms.clear();
 	{
 		const auto lock = m_players.lock_shared_rec();
-
 	// Deallocate players
 	for (RemotePlayer *m_player : m_players) {
 		delete m_player;
 	}
 	m_players.clear();
-
 	}
 
 	delete m_player_database;
@@ -411,7 +384,8 @@ RemotePlayer *ServerEnvironment::getPlayer(const session_t peer_id)
 	return NULL;
 }
 
-RemotePlayer *ServerEnvironment::getPlayer(const std::string &name, bool match_invalid_peer)
+RemotePlayer *ServerEnvironment::getPlayer(
+		const std::string &name, bool match_invalid_peer)
 {
 	const auto lock = m_players.lock_shared_rec();
 	for (RemotePlayer *player : m_players) {
@@ -530,10 +504,8 @@ void ServerEnvironment::saveMeta()
 	std::ostringstream ss(std::ios_base::binary);
 
 	Settings args("EnvArgsEnd");
-
 	if (abm_world_last)
 		args.setU64("abm_world_last", abm_world_last);
-
 	args.setU64("game_time", m_game_time);
 	args.setU64("time_of_day", getTimeOfDay());
 	args.setU64("last_clear_objects_time", m_last_clear_objects_time);
@@ -543,10 +515,10 @@ void ServerEnvironment::saveMeta()
 	args.setU64("day_count", m_day_count);
 	args.writeLines(ss);
 
-	if(!fs::safeWriteToFile(path, ss.str()))
+	if (!fs::safeWriteToFile(path, ss.str()))
 	{
-		errorstream<<"ServerEnvironment::saveMeta(): Failed to write "
-			<<path<<std::endl;
+		errorstream <<"ServerEnvironment::saveMeta(): Failed to write " << path
+					<< std::endl;
 		//throw SerializationError("Couldn't save env meta");
 	}
 }
@@ -573,18 +545,17 @@ void ServerEnvironment::loadMeta()
 	auto is = open_ifstream(path.c_str(), true);
 	if (!is.good())
 		errorstream << "Couldn't load env meta\n";
-/*
+	/*
 		throw SerializationError("Couldn't load env meta");
 */
 
 	Settings args("EnvArgsEnd");
 	if (!args.parseConfigLines(is)) {
-/*
+		/*
 		throw SerializationError("ServerEnvironment::loadMeta(): "
 			"EnvArgsEnd not found!");
-*/	
+*/
 	}
-
 	if (args.exists("abm_world_last")) {
 		abm_world_last = args.getU64("abm_world_last");
 	}
@@ -595,10 +566,9 @@ void ServerEnvironment::loadMeta()
 	} catch (SettingNotFoundException &e) {
 		// Getting this is crucial, otherwise timestamps are useless
 		errorstream << "Couldn't read game_time from env meta: " << e.what() << "\n";
-/*
+		/*
 		throw SerializationError("Couldn't read game_time from env meta");
 */
-
 	}
 
 	setTimeOfDay(args.exists("time_of_day") ?
@@ -708,7 +678,7 @@ bool ServerEnvironment::setNode(v3pos_t p, const MapNode &n, s16 fast, bool impo
 		return false;
 	}
 	// ===
-/* moved down
+	/* moved down
 	if (cf_old.has_on_destruct)
 	   m_script->postponed.emplace_back([=, this]() {
 		m_script->node_on_destruct(p, n_old);
@@ -729,17 +699,15 @@ bool ServerEnvironment::setNode(v3pos_t p, const MapNode &n, s16 fast, bool impo
 			return false;
 		}
 	} else {
-
-	if (!m_map->addNodeWithEvent(p, n, true, important))
-		return false;
+		if (!m_map->addNodeWithEvent(p, n, true, important))
+			return false;
 	}
-
 	// fm: Queue the destructor only after a successful map write.
 	// Call destructor
 	if (cf_old.has_on_destruct)
-	   m_script->postponed.emplace_back([=, this]() {
-		m_script->node_on_destruct(p, n_old);
-	   });
+		m_script->postponed.emplace_back(
+				[=, this]() {
+		m_script->node_on_destruct(p, n_old); });
 	// ===
 	m_circuit.addNode(p);
 
@@ -748,9 +716,9 @@ bool ServerEnvironment::setNode(v3pos_t p, const MapNode &n, s16 fast, bool impo
 
 	// Call post-destructor
 	if (cf_old.has_after_destruct)
-	   m_script->postponed.emplace_back([=, this]() {
-		m_script->node_after_destruct(p, n_old);
-	   });
+		m_script->postponed.emplace_back(
+				[=, this]() {
+		m_script->node_after_destruct(p, n_old); });
 
 	// Retrieve node content features
 	// if new node is same as old, reuse old definition to prevent a lookup
@@ -758,9 +726,10 @@ bool ServerEnvironment::setNode(v3pos_t p, const MapNode &n, s16 fast, bool impo
 
 	// Call constructor
 	if (cf_new.has_on_construct)
-	   m_script->postponed.emplace_back([=, this]() {
-		m_script->node_on_construct(p, n);
-	   });
+		m_script->postponed.emplace_back(
+				[=, this]() {
+		m_script->node_on_construct(p, n); });
+
 	return true;
 }
 
@@ -770,7 +739,7 @@ bool ServerEnvironment::removeNode(v3pos_t p, s16 fast, bool important)
 	MapNode n_old = m_map->getNode(p);
 
 	// Call destructor
-/*
+	/*
 	if (ndef->get(n_old).has_on_destruct)
 	   m_script->postponed.emplace_back([=, this]() {
 		m_script->node_on_destruct(p, n_old);
@@ -779,7 +748,6 @@ bool ServerEnvironment::removeNode(v3pos_t p, s16 fast, bool important)
 
 	// Replace with air
 	// This is slightly optimized compared to addNodeWithEvent(air)
-
 	if (fast) {
 		MapNode n(CONTENT_AIR);
 		try {
@@ -787,30 +755,28 @@ bool ServerEnvironment::removeNode(v3pos_t p, s16 fast, bool important)
 				n.param1 = n_old.param1;
 			m_map->setNode(p, n, important);
 		} catch (const InvalidPositionException &e) {
-			return false;
+		return false;
 		}
 	} else
-
-	if (!m_map->removeNodeWithEvent(p, fast, important))
+			if (!m_map->removeNodeWithEvent(p, fast, important))
 		return false;
 
 	// fm: Queue the destructor only after a successful map write.
 	// Call destructor
 	if (ndef->get(n_old).has_on_destruct)
-	   m_script->postponed.emplace_back([=, this]() {
-		m_script->node_on_destruct(p, n_old);
-	   });
+		m_script->postponed.emplace_back(
+				[=, this]() { m_script->node_on_destruct(p, n_old); });
 	// ===
 	m_circuit.removeNode(p, n_old);
-
 	// Update active VoxelManipulator if a mapgen thread
 	m_map->updateVManip(p);
 
 	// Call post-destructor
 	if (ndef->get(n_old).has_after_destruct)
-	   m_script->postponed.emplace_back([=, this]() {
-		m_script->node_after_destruct(p, n_old);
-	   });
+		m_script->postponed.emplace_back(
+				[=, this]() {
+		m_script->node_after_destruct(p, n_old); });
+
 	// Air doesn't require constructor
 	return true;
 }
@@ -822,7 +788,6 @@ bool ServerEnvironment::swapNode(v3s16 p, const MapNode &n, s16 fast)
 			MapNode nn = n;
 			if (fast == 2 && !nn.param1) {
 				MapNode n_old = m_map->getNode(p);
-
 				if (n_old.param1)
 					nn.param1 = n_old.param1;
 				else if (p.Y > 0)
@@ -831,13 +796,11 @@ bool ServerEnvironment::swapNode(v3s16 p, const MapNode &n, s16 fast)
 			m_map->setNode(p, nn);
 		} catch (const InvalidPositionException &e) {
 		}
-	} else {
-
-		if (!m_map->addNodeWithEvent(p, n, false))
-			return false;
-
+	} else
+{
+	if (!m_map->addNodeWithEvent(p, n, false))
+		return false;
 	}
-
 	m_circuit.addNode(p);
 
 	// Update active VoxelManipulator if a mapgen thread
@@ -936,7 +899,7 @@ void ServerEnvironment::clearObjects(ClearObjectsMode mode)
 {
 	infostream << "ServerEnvironment::clearObjects(): "
 		<< "Removing all active objects" << std::endl;
-	auto cb_removal = [this] (const ServerActiveObjectPtr &obj, u16 id) {
+	auto cb_removal = [this](const ServerActiveObjectPtr &obj, u16 id) {
 		if (obj->getType() == ACTIVEOBJECT_TYPE_PLAYER)
 			return false;
 
@@ -1071,11 +1034,9 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 #if ENABLE_THREADS
 	g_profiler->avg("SMap: Blocks", getMap().m_blocks.size());
 #endif
-
 	{
 		getScriptIface()->player_event_process();
 	}
-
 	{
 		decltype(m_script->postponed)::full_type events;
 		{
@@ -1088,42 +1049,41 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			e();
 		}
 	}
-
-
 	/* 
 	    Update circuit
 	*/
-	 m_circuit.update(dtime);
-
-	 
+	m_circuit.update(dtime);
 	/*
 		Manage active block list
 	*/
-	if (m_blocks_added_last || m_active_blocks_mgmt_interval.step(dtime, m_cache_active_block_mgmt_interval / m_fast_active_block_divider)) {
+	// fm: Keep mob decision counts available for whole-step diagnostics.
+	std::size_t decisions_processed = 0;
+	// ===
+	if (m_blocks_added_last ||
+			m_active_blocks_mgmt_interval.step(dtime, m_cache_active_block_mgmt_interval / m_fast_active_block_divider)) {
 		ScopeProfiler sp(g_profiler, "ServerEnv: update active blocks", SPT_AVG);
-	   // fmtodo? if (!m_blocks_added_last) {
+		// fmtodo? if (!m_blocks_added_last) {
 
 		/*
 			Get player block positions
 		*/
 		std::vector<PlayerSAO*> players;
 		players.reserve(m_players.size());
-	   {
-		const auto lock =  m_players.lock_shared_rec();
+		{
+			const auto lock = m_players.lock_shared_rec();
 		for (RemotePlayer *player : m_players) {
 			// Ignore disconnected players
 			if (!player || player->getPeerId() == PEER_ID_INEXISTENT)
 				continue;
 
 			PlayerSAO *playersao = player->getPlayerSAO();
-			if (!playersao)
-				continue;
+				if (!playersao)
+					continue;
 
 			players.push_back(playersao);
 		}
-	   }
-
-/* TODO use ao manager
+		}
+		/* TODO use ao manager
 		if (!m_blocks_added_last && g_settings->getBool("enable_force_load")) {
 			//TimeTaker timer_s2("force load");
 			const auto lock = m_active_objects.try_lock_shared_rec();
@@ -1170,14 +1130,14 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 		// Convert active objects that are no more in active blocks to static
 		deactivateFarObjects(false);
 		// fm: Inactive blocks need no persistent per-node ABM candidate arrays.
+
 		for (const v3pos_t &p : blocks_removed) {
 			if (auto block = m_map->getBlock(p, true)) {
 				block->releaseAbmCandidates();
-			}
+		}
 		}
 		// ===
-
-/*
+		/*
 		for (const v3s16 &p: blocks_removed) {
 			MapBlock *block = m_map->getBlockNoCreateNoEx(p);
 			if (!block)
@@ -1192,14 +1152,14 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			Handle added blocks
 		*/
 
-	   u32 n = 0;
-	   //const auto end_ms = porting::getTimeMs() + max_cycle_ms;
-	   m_blocks_added_last = 0;
-	   auto i = m_blocks_added.begin();
-	   for (; i != m_blocks_added.end(); ++i) {
-		   ++n;
-		   const auto p = *i;
-/*		
+		u32 n = 0;
+		//const auto end_ms = porting::getTimeMs() + max_cycle_ms;
+		m_blocks_added_last = 0;
+		auto i = m_blocks_added.begin();
+		for (; i != m_blocks_added.end(); ++i) {
+			++n;
+			const auto p = *i;
+			/*
 		for (const v3s16 &p: blocks_added) {
 */
 			MapBlock *block = m_map->getBlockOrEmerge(p, true);
@@ -1213,15 +1173,14 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			}
 
 			activateBlock(block);
-
-/* fmtodo
+			/* fmtodo
    		    if (porting::getTimeMs() > end_ms) {
  			    m_blocks_added_last = n;
 			    break;
-		    }
-*/		
 		}
-  	    m_blocks_added.erase(m_blocks_added.begin(), i);
+*/
+		}
+		m_blocks_added.erase(m_blocks_added.begin(), i);
 
 		for (const v3s16 &p: extra_blocks_added) {
 			// only activate if the block is already loaded
@@ -1243,11 +1202,11 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 
 	if (!m_more_threads)
 		analyzeBlocks(dtime, max_cycle_ms);
-
 	/*
 		Mess around in active blocks
 	*/
-	if (m_active_block_timer_last || m_active_blocks_nodemetadata_interval.step(dtime, m_cache_nodetimer_interval)) {
+	if (m_active_block_timer_last || m_active_blocks_nodemetadata_interval.step(
+											 dtime, m_cache_nodetimer_interval)) {
 #if !NDEBUG
 		ScopeProfiler sp(g_profiler, "ServerEnv: Run node timers", SPT_AVG);
 #endif
@@ -1255,7 +1214,7 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 		// FIXME: this is not actually correct, because the block may have been
 		// activated just moments ago. In practice the intervnal is very small
 		// so this doesn't really matter.
-/*
+		/*
 		const float dtime = m_cache_nodetimer_interval;
 */
 
@@ -1266,17 +1225,15 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 		std::vector<v3bpos_t> active_blocks;
 		{
 			const auto lock = m_active_blocks.m_list.lock_shared_rec();
-			active_blocks.assign(m_active_blocks.m_list.begin(),
-					m_active_blocks.m_list.end());
+			active_blocks.assign(
+					m_active_blocks.m_list.begin(), m_active_blocks.m_list.end());
 		}
-
 		for (const auto &p : active_blocks) {
 			if (n++ < m_active_block_timer_last)
 				continue;
 			else
 				m_active_block_timer_last = 0;
 			++calls;
-
 			MapBlock *block = m_map->getBlockNoCreateNoEx(p, true);
 			if (!block)
 				continue;
@@ -1289,42 +1246,41 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			// If the block timestamp has changed considerably, mark it to be
 			// re-saved. We do this even if there were no actual data changes
 			// for the sake of LBMs.
-           if(block->getDiskTimestamp() != BLOCK_TIMESTAMP_UNDEFINED)
+			if (block->getDiskTimestamp() != BLOCK_TIMESTAMP_UNDEFINED)
 			if (block->getTimestamp() > block->getDiskTimestamp()
 				+ BLOCK_RESAVE_TIMESTAMP_DIFF) {
-				block->raiseModified(MOD_STATE_WRITE_AT_UNLOAD,
+					block->raiseModified(
+							MOD_STATE_WRITE_AT_UNLOAD,
 					MOD_REASON_BLOCK_EXPIRED);
 			}
 
 			// Run node timers
-
-			if (!block->m_node_timers.m_uptime_last) // not very good place, but minimum modifications
+			if (!block->m_node_timers
+							.m_uptime_last) // not very good place, but minimum modifications
 				block->m_node_timers.m_uptime_last = uptime - dtime;
 			const auto dtime = uptime - block->m_node_timers.m_uptime_last;
 			block->m_node_timers.m_uptime_last = uptime;
-
 			block->step(dtime, [&](v3s16 p, MapNode n, NodeTimer t) -> bool {
 				return m_script->node_on_timer(p, n, t.elapsed, t.timeout);
 			});
-
 			if (porting::getTimeMs() > end_ms) {
 				m_active_block_timer_last = n;
 				break;
-			}
 		}
-		if (!calls)
-			m_active_block_timer_last = 0;
 	}
 
+	if (!calls)
+			m_active_block_timer_last = 0;
+	}
 	g_profiler->avg("SMap: Blocks: Active", m_active_blocks.m_list.size());
 	m_active_block_abm_dtime_counter += dtime;
-
-	if (m_active_block_abm_last || m_active_block_modifier_interval.step(dtime, m_cache_abm_interval)) {
+	if (m_active_block_abm_last ||
+			m_active_block_modifier_interval.step(dtime, m_cache_abm_interval)) {
 		ScopeProfiler sp(g_profiler, "SEnv: modify in blocks avg per interval", SPT_AVG);
 		TimeTaker timer("modify in active blocks per interval");
 		timer.start();
 
-/*
+		/*
 		// Shuffle to prevent persistent artifacts of ordering
 		std::shuffle(m_abms.begin(), m_abms.end(), MyRandGenerator());
 
@@ -1337,24 +1293,22 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 		//int abms_run = 0;
 		int blocks_cached = 0;
 
-
 		std::vector<v3s16> output(m_active_blocks.m_abm_list.size());
 
-       {
-		const auto lock = m_active_blocks.m_list.lock_shared_rec();
+		{
+			const auto lock = m_active_blocks.m_list.lock_shared_rec();
 		// Shuffle the active blocks so that each block gets an equal chance
 		// of having its ABMs run.
 		std::copy(m_active_blocks.m_abm_list.begin(), m_active_blocks.m_abm_list.end(), output.begin());
-	   }
-	   
+		}
 		std::shuffle(output.begin(), output.end(), MyRandGenerator());
 
 		int i = 0;
 		// determine the time budget for ABMs
-		u32 calls = 0; // end_ms = porting::getTimeMs() + max_cycle_ms; 
+		u32 calls = 0; // end_ms = porting::getTimeMs() + max_cycle_ms;
 		u32 max_time_ms = m_cache_abm_interval * 1000 * m_cache_abm_time_budget;
 		for (const v3s16 &p : output) {
-/*
+			/*
 			if (n++ < m_active_block_abm_last)
 				continue;
 			else
@@ -1362,7 +1316,6 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			++calls;
 */
 			ScopeProfiler sp(g_profiler, "SEnv: ABM one block avg", SPT_AVG);
-
 			MapBlock *block = m_map->getBlockNoCreateNoEx(p);
 			if (!block)
 				continue;
@@ -1373,13 +1326,11 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			block->setTimestampNoChangedFlag(m_game_time);
 
 			/* Handle ActiveBlockModifiers */
-/*
+			/*
 			abmhandler.apply(block, blocks_scanned, abms_run, blocks_cached);
 */
-
 			block->abmTriggersRun(this, m_game_time);
-
-/*
+			/*
 			if (porting::getTimeMs() > end_ms) {
 				m_active_block_abm_last = n;
 				break;
@@ -1401,7 +1352,6 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			m_active_block_abm_dtime = m_active_block_abm_dtime_counter;
 			m_active_block_abm_dtime_counter = 0;
 		}
-
 		g_profiler->avg("ServerEnv: active blocks", m_active_blocks.m_abm_list.size());
 		g_profiler->avg("ServerEnv: active blocks cached", blocks_cached);
 		g_profiler->avg("ServerEnv: active blocks scanned for ABMs", blocks_scanned);
@@ -1411,14 +1361,14 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 	}
 
 	{
-	TimeTaker timer("contrib_globalstep");
-	contrib_globalstep(dtime);
+		TimeTaker timer("contrib_globalstep");
+		contrib_globalstep(dtime);
 	}
-
 	ScopeProfiler sp(g_profiler, "SEnv: environment_Step AVG", SPT_AVG);
 	TimeTaker timer("environment_Step");
-
-
+	// fm: Reconcile pending births before their active parents can start another one.
+	m_mobs->retryMobBirthActivations(dtime);
+	// ===
 	/*
 		Step script environment (run global on_step())
 	*/
@@ -1440,7 +1390,6 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			if (m_send_recommended_timer > getSendRecommendedInterval() * 2) {
 				m_send_recommended_timer = 0;
 			}
-
 			send_recommended = true;
 		}
 
@@ -1456,17 +1405,26 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 			// Read messages from object
 			obj->dumpAOMessagesToQueue(m_active_object_messages);
 		};
+		// fm:
+		decisions_processed = m_mobs->beginMobStep(dtime);
+		// ===
 		m_ao_manager.step(dtime, cb_state);
 
 		m_active_object_gauge->set(object_count);
 	}
 
+	// fm: Commit queued births after active-object iteration, before removal processing.
+	m_mobs->commitMobBirths();
+	// ===
 	/*
 		Manage active objects
 	*/
 	if (m_object_management_interval.step(dtime, 5)) {
 		removeRemovedObjects();
 	}
+	// fm:
+	m_mobs->retryMobFoodTransferActivations();
+	// ===
 
 	/*
 		Manage particle spawner expiration
@@ -1487,48 +1445,47 @@ void ServerEnvironment::step(float dtime, double uptime, unsigned int max_cycle_
 		}
 	}
 
-
-  {
-	std::vector<RemotePlayer*> send_inventory;
-
-   {
-	const auto lock = m_players.try_lock_shared_rec();
-	if (lock->owns_lock())
-
+	{
+		std::vector<RemotePlayer *> send_inventory;
+		{
+			const auto lock = m_players.try_lock_shared_rec();
+			if (lock->owns_lock())
 	// Send outdated player inventories
 	for (RemotePlayer *player : m_players) {
 		if (player->getPeerId() == PEER_ID_INEXISTENT)
 			continue;
 
 		if (player->inventory.checkModified())
-			//m_server->SendInventory(player, true);
-            send_inventory.emplace_back(player);
+						//m_server->SendInventory(player, true);
+						send_inventory.emplace_back(player);
+				}
+		}
+		// unlocked m_players
+		for (const auto &player : send_inventory) {
+			m_server->SendInventory(player, true);
+		}
 	}
-   }
-   // unlocked m_players
-   for (const auto & player : send_inventory) {
-		m_server->SendInventory(player, true);
-   }
-  }
-   
+
 	// Send outdated detached inventories
 	if (!m_players.empty())
 		m_server->sendDetachedInventories(PEER_ID_INEXISTENT, true);
 
 	// Notify mods of modified mapblocks
-	if (m_on_mapblocks_changed_receiver.receiving &&
-			!m_on_mapblocks_changed_receiver.modified_blocks.empty()) {
-		std::unordered_set<v3s16> modified_blocks;
-		std::swap(modified_blocks, m_on_mapblocks_changed_receiver.modified_blocks);
+	// fm: Release the receiver lock before calling Lua, which can edit the map.
+	if (m_on_mapblocks_changed_receiver.receiving) {
+		auto modified_blocks = m_on_mapblocks_changed_receiver.takeModifiedBlocks();
+		if (!modified_blocks.empty())
 		m_script->on_mapblocks_changed(modified_blocks);
 	}
+	// ===
 
 	const auto end_time = porting::getTimeUs();
 	m_step_time_counter->increment(end_time - start_time);
-
-	// fm: Rare environment processing diagnostics.
+	// fm: Include whole environment processing in bounded mob diagnostics.
+	m_mobs->traceMobQueuePressure(dtime, decisions_processed, end_time - start_time);
+	// Rare environment processing diagnostics.
 	{
-        const auto loaded_blocks = m_map->m_blocks.size();
+		const auto loaded_blocks = m_map->m_blocks.size();
 		thread_local static size_t rare{};
 		if (loaded_blocks && !(rare++ % 1000)) {
 			size_t node_updates;
@@ -1647,9 +1604,7 @@ void ServerEnvironment::getAddedActiveObjects(PlayerSAO *playersao, s16 radius,
 	const auto lock = current_objects.try_lock_shared_rec();
 	if (!lock->owns_lock())
 		return;
-
-	m_ao_manager.getAddedActiveObjectsAroundPos(
-		playersao->getBasePosition(), playersao->getPlayer()->getName(),
+	m_ao_manager.getAddedActiveObjectsAroundPos(playersao->getBasePosition(), playersao->getPlayer()->getName(),
 		radius_f, player_radius_f,
 		current_objects, added_objects);
 }
@@ -1682,7 +1637,6 @@ void ServerEnvironment::getRemovedActiveObjects(PlayerSAO *playersao, s16 radius
 		for (const auto &i : current_objects)
 			current_objects_vector.emplace_back(i);
 	}
-
 	/*
 		Go through current_objects; object is removed if:
 		- object is not found in m_active_objects (this is actually an
@@ -1694,7 +1648,9 @@ void ServerEnvironment::getRemovedActiveObjects(PlayerSAO *playersao, s16 radius
 	*/
 	const auto player_position = playersao->getBasePosition();
 	for (u16 id : current_objects_vector) {
-		ServerActiveObject *object = getActiveObject(id, true);
+		// fm: The manager can remove an object while the server sends updates.
+		const auto object = getActiveObjectShared(id, true);
+		// ===
 
 		if (!object) {
 #if !NDEBUG
@@ -1716,7 +1672,8 @@ void ServerEnvironment::getRemovedActiveObjects(PlayerSAO *playersao, s16 radius
 			: distance_f <= radius_f;
 
 		if (!in_range || !object->isEffectivelyObservedBy(player_name))
-			removed_objects.emplace_back(false, id); // out of range or not observed anymore
+			removed_objects.emplace_back(
+					false, id); // out of range or not observed anymore
 	}
 }
 
@@ -1749,10 +1706,10 @@ bool ServerEnvironment::getActiveObjectMessage(ActiveObjectMessage *dest)
 		return false;
 
 	*dest = m_active_object_messages.pop_front();
-/*
+	/*
 	*dest = std::move(m_active_object_messages.front());
 	m_active_object_messages.pop();
-*/	
+*/
 	return true;
 }
 
@@ -1763,7 +1720,7 @@ void ServerEnvironment::getSelectedActiveObjects(
 {
 	const v3f line_vector = shootline_on_map.getVector();
 
-	auto process = [&] (ServerActiveObjectPtr obj) -> bool {
+	auto process = [&](ServerActiveObjectPtr obj) -> bool {
 		if (obj->isGone())
 			return false;
 		aabb3f selection_box{{0.0f, 0.0f, 0.0f}};
@@ -1779,7 +1736,7 @@ void ServerEnvironment::getSelectedActiveObjects(
 
 		ObjectProperties *props = obj->accessObjectProperties();
 		bool collision;
-		UnitSAO* usao = dynamic_cast<UnitSAO*>(obj.get());
+		UnitSAO *usao = dynamic_cast<UnitSAO *>(obj.get());
 		if (props->rotate_selectionbox && usao != nullptr) {
 			collision = boxLineCollision(selection_box, usao->getTotalRotation(),
 				rel_pos, line_vector, &current_intersection, &current_normal, &current_raw_normal);
@@ -1793,12 +1750,13 @@ void ServerEnvironment::getSelectedActiveObjects(
 
 		PointabilityType pointable;
 		if (pointabilities) {
-			if (LuaEntitySAO* lsao = dynamic_cast<LuaEntitySAO*>(obj.get())) {
-				pointable = pointabilities->matchObject(lsao->getName(),
-						usao->getArmorGroups()).value_or(props->pointable);
-			} else if (PlayerSAO* psao = dynamic_cast<PlayerSAO*>(obj.get())) {
-				pointable = pointabilities->matchPlayer(psao->getArmorGroups()).value_or(
-						props->pointable);
+			if (LuaEntitySAO *lsao = dynamic_cast<LuaEntitySAO *>(obj.get())) {
+				pointable = pointabilities
+									->matchObject(lsao->getName(), usao->getArmorGroups())
+									.value_or(props->pointable);
+			} else if (PlayerSAO *psao = dynamic_cast<PlayerSAO *>(obj.get())) {
+				pointable = pointabilities->matchPlayer(psao->getArmorGroups())
+									.value_or(props->pointable);
 			} else {
 				pointable = props->pointable;
 			}
@@ -1836,6 +1794,9 @@ u16 ServerEnvironment::addActiveObjectRaw(std::shared_ptr<ServerActiveObject> ob
 	if (!m_ao_manager.registerObject(object_u)) {
 		return 0;
 	}
+	// fm: Rebuild the perception index after active-object membership changes.
+	m_mobs->invalidateSpatialSnapshot();
+	// ===
 
 	// Register reference in scripting api (must be done before post-init)
 	m_script->addObjectReference(object);
@@ -1874,12 +1835,13 @@ u16 ServerEnvironment::addActiveObjectRaw(std::shared_ptr<ServerActiveObject> ob
 		if (block) {
 			block->m_static_objects.setActive(object->getId(), s_obj);
 			{
-			const auto lock = object->lock_unique_rec();
+				const auto lock = object->lock_unique_rec();
 			object->m_static_exists = true;
 			object->m_static_block = blockpos;
 			}
 
-			block->raiseModified(MOD_STATE_WRITE_NEEDED,
+			block->raiseModified(
+					MOD_STATE_WRITE_NEEDED,
 				MOD_REASON_ADD_ACTIVE_OBJECT_RAW);
 		} else {
 			v3s16 p = floatToInt(objectpos, BS);
@@ -1903,7 +1865,7 @@ u16 ServerEnvironment::addActiveObjectRaw(std::shared_ptr<ServerActiveObject> ob
 void ServerEnvironment::removeRemovedObjects(u32 max_cycle_ms)
 {
 	ScopeProfiler sp(g_profiler, "ServerEnvironment::removeRemovedObjects()", SPT_AVG);
-/*
+	/*
 	{
 		RecursiveMutexAutoLock testscriptlock(getScriptIface()->m_luastackmutex, std::try_to_lock);
 		if (testscriptlock.owns_lock()) {
@@ -1914,7 +1876,7 @@ void ServerEnvironment::removeRemovedObjects(u32 max_cycle_ms)
 	}
 */
 
-	auto clear_cb = [this](const ServerActiveObjectPtr& obj, u16 id) {
+	auto clear_cb = [this](const ServerActiveObjectPtr &obj, u16 id) {
 		/*
 			We will handle objects marked for removal or deactivation
 		*/
@@ -1992,16 +1954,23 @@ static void print_hexdump(std::ostream &o, const std::string &data)
 	}
 }
 
-std::unique_ptr<ServerActiveObject> ServerEnvironment::createSAO(ActiveObjectType type,
+std::unique_ptr<ServerActiveObject> ServerEnvironment::createSAO(
+		ActiveObjectType type,
 		v3f pos, const std::string &data)
 {
 	switch (type) {
 		case ACTIVEOBJECT_TYPE_LUAENTITY:
 			return std::make_unique<LuaEntitySAO>(this, pos, data);
-		case ACTIVEOBJECT_TYPE_LUAFALLING:
-			return std::unique_ptr<ServerActiveObject>(epixel::FallingSAO::create(this, pos, data));
-		case ACTIVEOBJECT_TYPE_LUAITEM:
-			return std::unique_ptr<ServerActiveObject>(epixel::ItemSAO::create(this, pos, data));
+	case ACTIVEOBJECT_TYPE_LUAFALLING:
+		return std::unique_ptr<ServerActiveObject>(
+				epixel::FallingSAO::create(this, pos, data));
+	case ACTIVEOBJECT_TYPE_LUAITEM:
+		return std::unique_ptr<ServerActiveObject>(
+				epixel::ItemSAO::create(this, pos, data));
+	// fm:
+	case ACTIVEOBJECT_TYPE_FM_MOB:
+		return m_mobs->createMob(v3opos_t(pos.X, pos.Y, pos.Z), data);
+		// ===
 		default:
 			warningstream << "ServerActiveObject: No factory for type=" << type << std::endl;
 	}
@@ -2015,6 +1984,10 @@ void ServerEnvironment::activateObjects(MapBlock *block, u32 dtime_s)
 {
 	if (!block || m_shutting_down)
 		return;
+	// fm:
+	if (!m_mobs->prepareBlockActivation(block))
+		return;
+	// ===
 
 	if (!block->onObjectsActivation())
 		return;
@@ -2022,23 +1995,25 @@ void ServerEnvironment::activateObjects(MapBlock *block, u32 dtime_s)
 	// Activate stored objects
 	std::vector<StaticObject> new_stored;
 	for (const StaticObject &s_obj : block->m_static_objects.getAllStored()) {
-
-		if (!s_obj.type || s_obj.pos.X > MAX_MAP_GENERATION_LIMIT * BS || s_obj.pos.X > MAX_MAP_GENERATION_LIMIT * BS || s_obj.pos.Y > MAX_MAP_GENERATION_LIMIT * BS) {
-			errorstream << "activateObjects broken static object: blockpos="<<block->getPos()<<" type=" << (int)s_obj.type << " p="<<s_obj.pos<<std::endl;
+		// fm: Preserve rejected native static records for recovery.
+		if (m_mobs->retainInvalidStoredMob(block, s_obj, new_stored))
+			continue;
+		if (!fmValidateStaticObject(s_obj, block))
 			break;
-		}
-
+		// ===
 		// Create an active object from the data
 		std::unique_ptr<ServerActiveObject> obj =
 				createSAO((ActiveObjectType)s_obj.type, s_obj.pos, s_obj.data);
 		// If couldn't create object, store static data back.
 		if (!obj) {
+			// fm: Preserve failed static objects and continue activating the block.
+			if (m_mobs->shouldLogStaticActivationFailure(s_obj)) {
 			errorstream << "ServerEnvironment::activateObjects(): "
 				<< "failed to create active object from static object "
 				<< "in block " << block->getPos()
 				<< " type=" << (int)s_obj.type << " data:" << std::endl;
-			// fm: Preserve failed static objects and continue activating the block.
 			print_hexdump(verbosestream, s_obj.data);
+			}
 
 			new_stored.push_back(s_obj);
 			// ===
@@ -2056,6 +2031,10 @@ void ServerEnvironment::activateObjects(MapBlock *block, u32 dtime_s)
 				<< "activated static object pos=" << (s_obj.pos / BS)
 				<< " type=" << (int)s_obj.type << std::endl;
 #endif
+		} else {
+			// fm:
+			m_mobs->retainUnregisteredMob(block, s_obj, new_stored);
+			// ===
 		}
 
 		// callbacks could invalidate this block
@@ -2069,6 +2048,9 @@ void ServerEnvironment::activateObjects(MapBlock *block, u32 dtime_s)
 	for (const StaticObject &s_obj : new_stored) {
 		block->m_static_objects.pushStored(s_obj);
 	}
+	// fm:
+	m_mobs->finishBlockActivation(block, new_stored);
+	// ===
 
 	/*
 		Note: Block hasn't really been modified here.
@@ -2093,9 +2075,9 @@ void ServerEnvironment::activateObjects(MapBlock *block, u32 dtime_s)
 */
 void ServerEnvironment::deactivateFarObjects(const bool _force_delete)
 {
-	auto cb_deactivate = [this, _force_delete](const ServerActiveObjectPtr &objp, u16 id) {
+	auto cb_deactivate = [this, _force_delete](
+								 const ServerActiveObjectPtr &objp, u16 id) {
 		const auto obj = objp.get();
-
 		// force_delete might be overridden per object
 		bool force_delete = _force_delete;
 
@@ -2113,8 +2095,6 @@ void ServerEnvironment::deactivateFarObjects(const bool _force_delete)
 			//infostream<<"deactivating far object player id=" <<id<< std::endl;
 			return false;
 		}
-
-
 		// The block in which the object resides in
 		v3s16 blockpos_o = getNodeBlockPos(floatToInt(objectpos, BS));
 
@@ -2125,30 +2105,39 @@ void ServerEnvironment::deactivateFarObjects(const bool _force_delete)
 				return false;
 			static_block = obj->m_static_block;
 		}
-
 		// If object's static data is stored in a deactivated block or it has moved a bunch
 		// then re-save to the block in which the object is now located in.
 		// This only applies if the object is in a currently active block, since deactivating
 		// is handled by the code further below.
 		if (!force_delete && obj->isStaticAllowed() && obj->m_static_exists &&
 		   m_active_blocks.contains(blockpos_o) &&
-		   (!m_active_blocks.contains(static_block) ||
-		   blockpos_o.getDistanceFromSQ(static_block) >= ACTIVE_OBJECT_RESAVE_DISTANCE_SQ)) {
+				(!m_active_blocks.contains(static_block) ||
+						blockpos_o.getDistanceFromSQ(static_block) >= ACTIVE_OBJECT_RESAVE_DISTANCE_SQ)) {
 
 			// Delete from block where object was located
 			deleteStaticFromBlock(obj, id, MOD_REASON_STATIC_DATA_REMOVED, false);
 
 			StaticObject s_obj(obj, objectpos);
 			// Save to block where object is located
-			saveStaticToBlock(blockpos_o, id, obj, s_obj, MOD_REASON_STATIC_DATA_ADDED);
+			if (!saveStaticToBlock(
+						blockpos_o, id, obj, s_obj, MOD_REASON_STATIC_DATA_ADDED)) {
+				// fm: Keep a native mob's previous record so it can retry relocation.
+				if (obj->getType() == ACTIVEOBJECT_TYPE_FM_MOB &&
+						!saveStaticToBlock(obj->m_static_block, id, obj, s_obj,
+								MOD_REASON_STATIC_DATA_CHANGED)) {
+					warningstream << "Could not restore native mob static record after "
+								  << "relocation failure, id=" << id << std::endl;
+				}
+				// ===
+			}
 
 			return false;
 		}
 
 		// If block is still active, don't remove
 		bool still_active = obj->isStaticAllowed() ?
-			m_active_blocks.contains(blockpos_o) :
-			getMap().getBlockNoCreateNoEx(blockpos_o) != nullptr;
+			m_active_blocks.contains(blockpos_o) : getMap().getBlockNoCreateNoEx(
+															 blockpos_o) != nullptr;
 		if (!force_delete && still_active)
 			return false;
 
@@ -2204,14 +2193,24 @@ void ServerEnvironment::deactivateFarObjects(const bool _force_delete)
 			// Delete old static object
 			deleteStaticFromBlock(obj, id, reason, false);
 
-           if (!obj->isGone()) {
+			if (!obj->isGone()) {
 			// Add to the block where the object is located in
 			v3s16 blockpos = getNodeBlockPos(floatToInt(objectpos, BS));
 			u16 store_id = pending_delete ? id : 0;
-			if (!saveStaticToBlock(blockpos, store_id, obj, s_obj, reason))
+			if (!saveStaticToBlock(blockpos, store_id, obj, s_obj, reason)) {
+					bool restored = false;
+					// fm: Preserve the last recoverable static copy if the destination is full.
+					if (obj->getType() == ACTIVEOBJECT_TYPE_FM_MOB)
+						restored = saveStaticToBlock(obj->m_static_block, id, obj, s_obj,
+								MOD_REASON_STATIC_DATA_CHANGED);
+					// ===
+					if (!restored) {
+						if (obj->getType() == ACTIVEOBJECT_TYPE_FM_MOB && !force_delete)
+							return false;
 				force_delete = true;
-
-           }
+					}
+				}
+			}
 		} else {
 			// If the object has static data but shouldn't we need to get rid of it.
 			deleteStaticFromBlock(obj, id, MOD_REASON_STATIC_DATA_REMOVED, false);
@@ -2290,6 +2289,9 @@ bool ServerEnvironment::saveStaticToBlock(
 
 void ServerEnvironment::processActiveObjectRemove(ServerActiveObjectPtr obj)
 {
+	// fm: Removed objects must not remain in the next perception snapshot.
+	m_mobs->invalidateSpatialSnapshot();
+	// ===
 	// markForRemoval or markForDeactivation should have been called before
 	// Not because it's strictly necessary but because the Lua callback is
 	// bound to that.
@@ -2298,9 +2300,8 @@ void ServerEnvironment::processActiveObjectRemove(ServerActiveObjectPtr obj)
 	// Tell the object about removal
 	obj->removingFromEnvironment();
 	// Deregister in scripting api
-   m_script->postponed.emplace_back([=, this]() {
-	m_script->removeObjectReference(obj.get());
-   });
+	m_script->postponed.emplace_back(
+			[=, this]() { m_script->removeObjectReference(obj.get()); });
 }
 
 std::vector<std::string> ServerEnvironment::getPlayerDatabaseBackends()
@@ -2323,7 +2324,8 @@ std::vector<std::string> ServerEnvironment::getPlayerDatabaseBackends()
 	return ret;
 }
 
-PlayerDatabase *ServerEnvironment::openPlayerDatabase(const std::string &name,
+PlayerDatabase *ServerEnvironment::openPlayerDatabase(
+		const std::string &name,
 		const std::string &savedir, const Settings &conf)
 {
 
@@ -2352,7 +2354,6 @@ PlayerDatabase *ServerEnvironment::openPlayerDatabase(const std::string &name,
 #if USE_LEVELDB
 	if (name == "leveldb")
 		return new PlayerDatabaseLevelDB(savedir);
-
 	if (name == "leveldbfm")
 		return new PlayerDatabaseLevelDBFM(savedir);
 #endif
@@ -2377,9 +2378,9 @@ bool ServerEnvironment::migratePlayersDatabase(const GameParams &game_params,
 	if (!world_mt.exists("player_backend")) {
 		errorstream << "Please specify your current backend in world.mt:"
 			<< std::endl
-			// fm:
+				// fm:
 			<< "	player_backend = {files|sqlite3|leveldb|leveldbfm|rocksdb|postgresql}"
-			// ===
+				// ===
 			<< std::endl;
 		return false;
 	}
@@ -2503,7 +2504,6 @@ AuthDatabase *ServerEnvironment::openAuthDatabase(
 #if USE_LEVELDB
 	if (name == "leveldb")
 		return new AuthDatabaseLevelDB(savedir);
-
 	if (name == "leveldbfm")
 		return new AuthDatabaseLevelDBFM(savedir);
 #endif

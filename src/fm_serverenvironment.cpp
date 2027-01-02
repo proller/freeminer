@@ -21,12 +21,25 @@ along with Freeminer.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "irr_v3d.h"
 #include "map.h"
+// fm:
+#include "constants.h"
+#include "contrib/fallingsao.h"
+#include "contrib/itemsao.h"
+#include "log.h"
+#include "mapblock.h"
+#include "mapgen/fm_earth_gravity.h"
+#include "mapgen/mapgen_earth.h"
+#include "settings.h"
+// ===
 #include "porting.h"
 #include "scripting_server.h"
 #include "serverenvironment.h"
 #include "servermap.h"
 #include "util/timetaker.h"
 #include <algorithm>
+// fm:
+#include <cmath>
+// ===
 
 size_t ServerEnvironment::blockStep(MapBlockPtr block, float dtime_s, uint8_t activate)
 {
@@ -40,12 +53,10 @@ size_t ServerEnvironment::blockStep(MapBlockPtr block, float dtime_s, uint8_t ac
 	// Set current time as timestamp
 	block->setTimestampNoChangedFlag(m_game_time);
 
-	if (!block->m_node_timers
-					.m_uptime_last) // not very good place, but minimum modifications
-		block->m_node_timers.m_uptime_last = m_game_time - dtime_s;
-	const auto dtime_n = m_game_time - block->m_node_timers.m_uptime_last;
-	block->m_node_timers.m_uptime_last = m_game_time;
-	// DUMP("abm random ", block->getPos(), dtime_s, dtime_n,, stamp, block->getTimestamp(), block->m_node_timers.m_uptime_last, m_game_time);
+	if (!block->m_node_timers.m_game_time_last)
+		block->m_node_timers.m_game_time_last = m_game_time - dtime_s;
+	const auto dtime_n = m_game_time - block->m_node_timers.m_game_time_last;
+	block->m_node_timers.m_game_time_last = m_game_time;
 
 	m_lbm_mgr.applyLBMs(this, block.get(), stamp, (float)dtime_n);
 	if (block->isOrphan())
@@ -174,3 +185,71 @@ size_t ServerEnvironment::nodeUpdate(
 		m_nodeupdate_queue.emplace_back(update);
 	return 0;
 }
+
+// fm:
+decltype(OnMapblocksChangedReceiver::modified_blocks)
+OnMapblocksChangedReceiver::takeModifiedBlocks()
+{
+	std::lock_guard<std::mutex> lock(modified_blocks_mutex);
+	decltype(modified_blocks) result;
+	result.swap(modified_blocks);
+	return result;
+}
+// ===
+
+// fm:
+void ServerEnvironment::fmInitEnvironmentSettings()
+{
+	// Initialize the falling-object gravity cache before the first step.
+	m_falling_gravity = v3f(0.0f, -g_settings->getFloat("movement_gravity") * BS, 0.0f);
+	float background = g_settings->getFloat("movement_gravity");
+	std::string background_setting;
+	if (m_map &&
+			m_map->settings_mgr.getMapSetting(
+					"gravity_background", &background_setting) &&
+			!FmGravityField::parseBackground(background_setting, background))
+		warningstream << "Invalid gravity_background; using movement_gravity"
+					  << std::endl;
+	m_falling_gravity = v3f(0.0f, -background * BS, 0.0f);
+	m_gravity_background = background != 0.0f;
+	std::string gravity_sources;
+	const bool gravity_sources_configured =
+			g_settings->getNoEx("gravity_sources", gravity_sources);
+	if (!gravity_sources_configured && m_map) {
+		std::unique_ptr<MapgenParams> params(m_map->settings_mgr.makeMapgenParamsCopy());
+		if (params && params->mgtype == MAPGEN_EARTH) {
+			const auto *earth = static_cast<const MapgenEarthParams *>(params.get());
+			if (const auto source = fm_earth::defaultGravitySource(earth->params))
+				gravity_sources = *source;
+		}
+	}
+	if (!m_gravity_field.setSources(gravity_sources))
+		warningstream << "Invalid gravity_sources; ignoring point sources" << std::endl;
+	m_use_weather = g_settings->getBool("weather");
+	m_use_weather_biome = g_settings->getBool("weather_biome");
+
+	// Init custom SAO
+	v3f nullpos;
+	epixel::ItemSAO *i = new epixel::ItemSAO(this, nullpos, "", "");
+	epixel::FallingSAO *f = new epixel::FallingSAO(this, nullpos, "", "");
+	delete i;
+	delete f;
+}
+
+bool ServerEnvironment::fmValidateStaticObject(const StaticObject &s_obj, MapBlock *block)
+{
+	const float max_pos = MAX_MAP_GENERATION_LIMIT * BS;
+	const bool invalid_position =
+			!std::isfinite(s_obj.pos.X) || !std::isfinite(s_obj.pos.Y) ||
+			!std::isfinite(s_obj.pos.Z) || s_obj.pos.X < -max_pos ||
+			s_obj.pos.X > max_pos || s_obj.pos.Y < -max_pos || s_obj.pos.Y > max_pos ||
+			s_obj.pos.Z < -max_pos || s_obj.pos.Z > max_pos;
+	if (!s_obj.type || invalid_position) {
+		errorstream << "activateObjects broken static object: blockpos="
+					<< block->getPos() << " type=" << (int)s_obj.type
+					<< " p=" << s_obj.pos << std::endl;
+		return false;
+	}
+	return true;
+}
+// ===

@@ -720,7 +720,7 @@ void Server::SendActiveObjectRemoveAdd(RemoteClient *client, PlayerSAO *playersa
 	removed_ids.reserve(removed_objects.size());
 	for (const auto &[gone, id] : removed_objects) {
 		removed_ids.push_back(id);
-		ServerActiveObject *obj = m_env->getActiveObject(id, true);
+		const auto obj = m_env->getActiveObjectShared(id, true);
 		client->m_known_objects.erase(id);
 		if (obj && obj->m_known_by_count > 0)
 			obj->m_known_by_count--;
@@ -729,7 +729,7 @@ void Server::SendActiveObjectRemoveAdd(RemoteClient *client, PlayerSAO *playersa
 	std::vector<ActiveObjectAddData> added_ids;
 	added_ids.reserve(added_objects.size());
 	for (const u16 id : added_objects) {
-		ServerActiveObject *obj = m_env->getActiveObject(id);
+		const auto obj = m_env->getActiveObjectShared(id);
 		if (!obj) {
 			warningstream << FUNCTION_NAME << ": found NULL object id=" << id
 						  << std::endl;

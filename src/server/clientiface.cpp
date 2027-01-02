@@ -433,10 +433,6 @@ void RemoteClient::GotBlock(v3s16 p)
 }
 */
 
-void RemoteClient::SentBlock(v3bpos_t p, double time)
-{
-	m_blocks_sent.insert_or_assign(p, time);
-}
 
 /*
 void RemoteClient::SentBlock(v3s16 p)
@@ -484,9 +480,6 @@ void RemoteClient::SetBlocksNotSent(const std::vector<v3s16> &blocks, bool low_p
 */
 }
 
-void RemoteClient::SetBlockDeleted(const v3bpos_t & p) {
-	m_blocks_sent.erase(p);
-}
 
 void RemoteClient::notifyEvent(ClientStateEvent event)
 {
@@ -882,25 +875,7 @@ RemoteClient* ClientInterface::getClientNoEx(session_t peer_id, ClientState stat
 	return client;
 }
 
-RemoteClientPtr ClientInterface::getClient(session_t peer_id, ClientState state_min)
-{
-	auto clientslock = m_clients.lock_unique_rec();
-	const auto n = m_clients.find(peer_id);
-	// The client may not exist; clients are immediately removed if their
-	// access is denied, and this event occurs later then.
-	if (n == m_clients.end())
-		return nullptr;
 
-	if (n->second->getState() >= state_min)
-		return n->second;
-
-	return nullptr;
-}
-
-RemoteClient* ClientInterface::lockedGetClientNoEx(session_t peer_id, ClientState state_min)
-{
-	return getClient(peer_id, state_min).get();
-}
 
 ClientState ClientInterface::getClientState(session_t peer_id)
 {

@@ -7,6 +7,12 @@
 
 #include "unit_sao.h"
 #include "util/guid.h"
+// fm:
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+// ===
 
 class FallingSAO;
 // fm: Let native entities inspect the result of their movement.
@@ -16,6 +22,28 @@ struct CollisionMoveResult;
 class LuaEntitySAO : public UnitSAO
 {
 public:
+
+
+	// fm:
+	// Group labels are read lazily after Lua activation and cached for native
+	// mob perception. Entity group metadata is expected to remain static.
+	void setFmEntityGroups(std::vector<std::string> groups);
+	bool hasFmEntityGroups() const;
+	bool fmHasAnyEntityGroup(const std::vector<std::string> &groups) const;
+	const ItemStack *getFmWieldItemStack() const;
+	void notifyObjectPropertiesModified() override;
+protected:
+	// Let C++-owned subclasses provide their static payload without changing
+	// the Lua entity codec or Lua entity registration lifecycle.
+	virtual std::string getStaticState() const;
+	const std::string &getInitialState() const;
+private:
+	std::vector<std::string> m_fm_entity_groups;
+	bool m_fm_entity_groups_cached = false;
+	std::unique_ptr<ItemStack> m_fm_wield_item_stack;
+	// ===
+
+
 	LuaEntitySAO() = delete;
 	// Used by the environment to load SAO
 	LuaEntitySAO(ServerEnvironment *env, v3f pos, const std::string &data);

@@ -265,6 +265,15 @@ more_threads () bool true
 # lazily when its first task is submitted.
 server_async_threads (Server asynchronous task threads) int 2 1 32
 
+# // fm: Freeminer's isolated server Lua workers; 0 keeps automatic scaling.
+server_lua_async_threads (Server Lua asynchronous workers) int 0 0 32
+server_worker_thread_limit (Total auxiliary server workers across shared pools; 0 uses CPU headroom) int 0 0 128
+server_worker_reserved_threads (CPU threads reserved for simulation and networking when sizing pools) int 2 1 16
+# // fm: Native mob worker and optional brain controls.
+fm_mob_workers (Native mob worker threads; 0 runs jobs inline) int 2 0 32
+fm_mob_brain_enabled (Enable optional native mob neural brains) bool true
+# // ===
+
 # Maximum number of mapblock columns requested concurrently by
 # /emerge_smart.
 emerge_smart_in_flight (Region generation columns in flight) int 4 1 1000

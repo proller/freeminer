@@ -20,6 +20,7 @@ class ActiveObjectMgr final : public ::ActiveObjectMgr<ServerActiveObject>
 //fm:
 public:
 	void deferDelete(const ServerActiveObjectPtr& obj);
+	void getAllObjects(std::vector<ServerActiveObjectPtr> &result);
 private:
     std::vector<ServerActiveObjectPtr> m_objects_to_delete, m_objects_to_delete_2;
 	std::vector<u16> objects_to_remove;

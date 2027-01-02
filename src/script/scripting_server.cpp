@@ -36,6 +36,10 @@
 #include "lua_api/l_http.h"
 #include "lua_api/l_storage.h"
 #include "lua_api/l_ipc.h"
+// fm:
+#include "lua_api/fm_l_mob.h"
+#include "lua_api/fm_l_village_planning.h"
+// ===
 
 extern "C" {
 #include <lualib.h>
@@ -155,6 +159,10 @@ void ServerScripting::InitializeModApi(lua_State *L, int top)
 	ModApiCraft::Initialize(L, top);
 	ModApiEnv::Initialize(L, top);
 	ModApiEnv::InitializeFM(L, top);
+	// fm:
+	ModApiFmMob::Initialize(L, top);
+	ModApiFmVillagePlanning::Initialize(L, top);
+	// ===
 	ModApiInventory::Initialize(L, top);
 	ModApiItem::Initialize(L, top);
 	ModApiMapgen::Initialize(L, top);

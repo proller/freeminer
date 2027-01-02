@@ -28,6 +28,9 @@ enum ActiveObjectType {
 	ACTIVEOBJECT_TYPE_LUACREATURE = 21,
 	ACTIVEOBJECT_TYPE_LUAITEM = 22,
 	ACTIVEOBJECT_TYPE_LUAFALLING = 23,
+	// fm: Static-object type for the native server mob runtime.
+	ACTIVEOBJECT_TYPE_FM_MOB = 24,
+	// ===
 // Special type, not stored as a static object
 	ACTIVEOBJECT_TYPE_PLAYER = 100,
 // Special type, only exists as CAO
