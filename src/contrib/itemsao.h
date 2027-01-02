@@ -41,8 +41,15 @@ public:
 	virtual void addedToEnvironment(u32 dtime_s) override;
 
 	void step(float dtime, bool send_recommended) override;
+	// fm:
+	std::string getStaticState() const override;
+	// ===
 
 	void attachItems(ItemStack st) { m_item_stack = st; }
+	// fm:
+	const ItemStack &getItemStack() const { return m_item_stack; }
+	bool takeOneItem(ItemStack *taken, bool sync_static_state = true);
+	// ===
 	//ItemStack getAttachedItems() { return m_item_stack; }
 	//bool canBeLooted() { return (m_timer_before_loot < 0.0f); }
 private:

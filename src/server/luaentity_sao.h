@@ -21,10 +21,9 @@ struct CollisionMoveResult;
 
 class LuaEntitySAO : public UnitSAO
 {
-public:
-
 
 	// fm:
+public:
 	// Group labels are read lazily after Lua activation and cached for native
 	// mob perception. Entity group metadata is expected to remain static.
 	void setFmEntityGroups(std::vector<std::string> groups);
@@ -43,6 +42,7 @@ private:
 	std::unique_ptr<ItemStack> m_fm_wield_item_stack;
 	// ===
 
+public:
 
 	LuaEntitySAO() = delete;
 	// Used by the environment to load SAO

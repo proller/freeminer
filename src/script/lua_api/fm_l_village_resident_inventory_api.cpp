@@ -965,46 +965,8 @@ int l_native_village_reconcile_carry_transfer(lua_State *L)
 		lua_pushliteral(L, "aborted");
 		return 1;
 	}
-	bool source_after = stringFieldEquals(L, transfer, "after", source);
+	const bool source_after = stringFieldEquals(L, transfer, "after", source);
 	const bool carried_after = stringFieldEquals(L, transfer, "carried_after", carried);
-	if (committed && source_before && carried_after && !source_after && valid_slot) {
-		// The resident journal can reach durable storage before the mapblock
-		// containing the stockpile. Replay only the exact recorded old slot;
-		// an independently changed slot remains a conflict.
-		lua_pushliteral(L, "stockpile");
-		if (!callCore(L, "native_village_store_field", {1, -1}, 1) ||
-				!lua_istable(L, -1)) {
-			lua_settop(L, base);
-			return transferFailure(L, "stockpile unavailable for transfer replay");
-		}
-		const int chest = absolute_index(L, -1);
-		if (!callCore(L, "get_meta", {chest}, 1) ||
-				!callObjectMethod(L, -1, "get_inventory", 1) || lua_isnil(L, -1)) {
-			lua_settop(L, base);
-			return transferFailure(L, "stockpile unavailable for transfer replay");
-		}
-		const int inventory = absolute_index(L, -1);
-		lua_pushliteral(L, "main");
-		const int list = absolute_index(L, -1);
-		lua_pushinteger(L, static_cast<int>(slot_number));
-		const int slot = absolute_index(L, -1);
-		if (!callObjectMethodWithTwoArguments(L, inventory, "get_stack", list, slot, 1) ||
-				!callObjectMethod(L, -1, "to_string", 1) ||
-				!lua_rawequal(L, source, -1)) {
-			lua_settop(L, base);
-			return transferFailure(L, "transfer source changed during replay");
-		}
-		lua_getfield(L, transfer, "after");
-		const int after = absolute_index(L, -1);
-		if (lua_type(L, after) != LUA_TSTRING ||
-				!callObjectMethodWithThreeArguments(
-						L, inventory, "set_stack", list, slot, after, 1) ||
-				!lua_toboolean(L, -1)) {
-			lua_settop(L, base);
-			return transferFailure(L, "could not replay transfer source");
-		}
-		source_after = true;
-	}
 	if (!source_after ||
 			!((prepared && carried_before) || (committed && carried_after))) {
 		lua_settop(L, base);

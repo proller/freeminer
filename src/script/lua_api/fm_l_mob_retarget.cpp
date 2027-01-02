@@ -39,20 +39,20 @@ bool callField(lua_State *L, int table, const char *field,
 	return true;
 }
 
-bool callApi(lua_State *L, const char *field,
-		std::initializer_list<int> arguments, int results)
+bool callApi(lua_State *L, const char *field, std::initializer_list<int> arguments,
+		int results)
 {
 	return callField(L, lua_upvalueindex(1), field, arguments, results);
 }
 
-bool callDependency(lua_State *L, const char *field,
-		std::initializer_list<int> arguments, int results)
+bool callDependency(lua_State *L, const char *field, std::initializer_list<int> arguments,
+		int results)
 {
 	return callField(L, lua_upvalueindex(3), field, arguments, results);
 }
 
-bool callCore(lua_State *L, const char *field,
-		std::initializer_list<int> arguments, int results)
+bool callCore(lua_State *L, const char *field, std::initializer_list<int> arguments,
+		int results)
 {
 	const int base = lua_gettop(L);
 	lua_getglobal(L, "core");
@@ -96,14 +96,19 @@ bool setTaskTarget(lua_State *L, int object, int target, int reach)
 	return started;
 }
 
-void clearTaskTarget(lua_State *L, int object)
+bool clearTaskTarget(lua_State *L, int object)
 {
 	object = absoluteIndex(L, object);
 	const int base = lua_gettop(L);
 	lua_pushnil(L);
 	const int no_target = absoluteIndex(L, -1);
-	callCore(L, "set_native_mob_task_target", {object, no_target}, 1);
+	if (!callCore(L, "set_native_mob_task_target", {object, no_target}, 1)) {
+		lua_settop(L, base);
+		return false;
+	}
+	const bool cleared = lua_toboolean(L, -1) != 0;
 	lua_settop(L, base);
+	return cleared;
 }
 
 } // namespace
@@ -124,16 +129,15 @@ int ModApiFmMob::l_native_mob_retarget_work_api(lua_State *L)
 	const int workers = absoluteIndex(L, lua_upvalueindex(2));
 	if (!lua_istable(L, workers))
 		return (pushFalse(L), 1);
-	for (int worker_index = 1;
-			worker_index <= static_cast<int>(lua_objlen(L, workers)); ++worker_index) {
+	for (int worker_index = 1; worker_index <= static_cast<int>(lua_objlen(L, workers));
+			++worker_index) {
 		lua_rawgeti(L, workers, worker_index);
 		if (!lua_istable(L, -1)) {
 			lua_pop(L, 1);
 			continue;
 		}
 		const int worker = absoluteIndex(L, -1);
-		if (!sameField(L, worker, "object", 1) ||
-				!sameField(L, worker, "village", 3) ||
+		if (!sameField(L, worker, "object", 1) || !sameField(L, worker, "village", 3) ||
 				!sameField(L, worker, "resident", 4)) {
 			lua_pop(L, 1);
 			continue;
@@ -230,15 +234,20 @@ int ModApiFmMob::l_native_mob_retarget_work_api(lua_State *L)
 			else
 				lua_pop(L, 1);
 		}
-		lua_Number movement_reach = waypoints && lua_istable(L, waypoints) ? 1.0 :
-				(lua_isnoneornil(L, 5) ? 1.0 : lua_tonumber(L, 5));
+		lua_Number movement_reach =
+				waypoints && lua_istable(L, waypoints)
+						? 1.0
+						: (lua_isnoneornil(L, 5) ? 1.0 : lua_tonumber(L, 5));
 		const int base = lua_gettop(L);
 		lua_pushnumber(L, movement_reach);
 		const int reach = absoluteIndex(L, -1);
-		clearTaskTarget(L, 1);
+		if (!clearTaskTarget(L, 1)) {
+			lua_settop(L, worker - 1);
+			return (pushFalse(L), 1);
+		}
 		if (!setTaskTarget(L, 1, movement_target, reach)) {
 			lua_getfield(L, travel, "reach");
-			const lua_Number old_reach = lua_isnil(L, -1) ? 1.0 : lua_tonumber(L, -1);
+			const lua_Number old_reach = lua_toboolean(L, -1) ? lua_tonumber(L, -1) : 1.0;
 			lua_pop(L, 1);
 			lua_pushnumber(L, old_reach);
 			const int rollback_reach = absoluteIndex(L, -1);
@@ -259,7 +268,7 @@ int ModApiFmMob::l_native_mob_retarget_work_api(lua_State *L)
 			lua_setfield(L, queued_job, "target");
 			clearTaskTarget(L, 1);
 			lua_getfield(L, travel, "reach");
-			const lua_Number old_reach = lua_isnil(L, -1) ? 1.0 : lua_tonumber(L, -1);
+			const lua_Number old_reach = lua_toboolean(L, -1) ? lua_tonumber(L, -1) : 1.0;
 			lua_pop(L, 1);
 			lua_pushnumber(L, old_reach);
 			const int rollback_reach = absoluteIndex(L, -1);
@@ -289,7 +298,7 @@ int ModApiFmMob::l_native_mob_retarget_work_api(lua_State *L)
 		lua_pushvalue(L, started_index);
 		lua_setfield(L, worker, "started");
 		if (callCore(L, "native_mob_execution_retarget",
-				{3, 4, job_id, token, started_index}, 1)) {
+					{3, 4, job_id, token, started_index}, 1)) {
 			const bool retargeted = lua_toboolean(L, -1) != 0;
 			lua_settop(L, base);
 			if (!retargeted) {
@@ -312,8 +321,9 @@ int ModApiFmMob::l_native_mob_retarget_work_api(lua_State *L)
 			lua_pushnil(L);
 		lua_setfield(L, travel, "waypoint_index");
 		lua_getfield(L, travel_job, "reach");
-		const lua_Number final_reach = !lua_toboolean(L, 5) ?
-				(lua_isnil(L, -1) ? 1.0 : lua_tonumber(L, -1)) : lua_tonumber(L, 5);
+		const lua_Number final_reach =
+				!lua_toboolean(L, 5) ? (lua_toboolean(L, -1) ? lua_tonumber(L, -1) : 1.0)
+									 : lua_tonumber(L, 5);
 		lua_pop(L, 1);
 		lua_pushnumber(L, final_reach);
 		lua_setfield(L, travel, "final_reach");
@@ -338,5 +348,3 @@ int ModApiFmMob::l_native_mob_register_retarget_work_api(lua_State *L)
 	lua_pushboolean(L, 1);
 	return 1;
 }
-
- 

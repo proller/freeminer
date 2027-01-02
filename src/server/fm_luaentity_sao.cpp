@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <utility>
 
-// fm:
 const ItemStack *LuaEntitySAO::getFmWieldItemStack() const
 {
 	return m_fm_wield_item_stack.get();
@@ -28,9 +27,7 @@ void LuaEntitySAO::notifyObjectPropertiesModified()
 		m_fm_wield_item_stack = std::make_unique<ItemStack>();
 	m_fm_wield_item_stack->deSerialize(m_prop.wield_item, m_env->getGameDef()->idef());
 }
-// ===
 
-// fm:
 bool LuaEntitySAO::fmHasAnyEntityGroup(const std::vector<std::string> &groups) const
 {
 	for (const std::string &group : groups) {
@@ -40,9 +37,8 @@ bool LuaEntitySAO::fmHasAnyEntityGroup(const std::vector<std::string> &groups) c
 	}
 	return false;
 }
-// ===
 
-// fm: Hook used by the native mob subclass; ordinary Lua entities retain the
+// Hook used by the native mob subclass; ordinary Lua entities retain the
 // exact static data behavior they had before this extension.
 std::string LuaEntitySAO::getStaticState() const
 {
@@ -50,9 +46,7 @@ std::string LuaEntitySAO::getStaticState() const
 		return m_env->getScriptIface()->luaentity_GetStaticdata(m_id);
 	return m_init_state;
 }
-// ===
 
-// fm:
 void LuaEntitySAO::setFmEntityGroups(std::vector<std::string> groups)
 {
 	m_fm_entity_groups = std::move(groups);
@@ -68,4 +62,3 @@ const std::string &LuaEntitySAO::getInitialState() const
 {
 	return m_init_state;
 }
-// ===

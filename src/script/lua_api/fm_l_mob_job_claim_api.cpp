@@ -148,12 +148,12 @@ int ModApiFmMob::l_native_mob_register_job_claim_api(lua_State *L)
 	lua_pushcclosure(L, l_native_mob_job_claim_api_should_preempt, 2);
 	lua_setfield(L, 1, "should_preempt");
 	const std::pair<const char *, lua_CFunction> registrations[] = {
-		{"complete", l_native_mob_job_claim_api_complete},
-		{"release", l_native_mob_job_claim_api_release},
-		{"has_job_lease", l_native_mob_job_claim_api_has_lease},
-		{"is_resident_busy", l_native_mob_job_claim_api_is_resident_busy},
-		{"get_resident_job", l_native_mob_job_claim_api_get_resident_job},
-		{"renew", l_native_mob_job_claim_api_renew},
+			{"complete", l_native_mob_job_claim_api_complete},
+			{"release", l_native_mob_job_claim_api_release},
+			{"has_job_lease", l_native_mob_job_claim_api_has_lease},
+			{"is_resident_busy", l_native_mob_job_claim_api_is_resident_busy},
+			{"get_resident_job", l_native_mob_job_claim_api_get_resident_job},
+			{"renew", l_native_mob_job_claim_api_renew},
 	};
 	for (const auto &registration : registrations) {
 		lua_pushvalue(L, 1);

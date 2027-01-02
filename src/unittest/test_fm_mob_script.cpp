@@ -922,6 +922,37 @@ assert(carry.stack == "a:wood 1" and carry.transfer.index == 2 and
     carry.transfer.kind == "meal")
 carry.transfer.index = 3
 assert(carry_village.residents.r1.transfer.index == 2)
+do
+    local old_store_resident = core.native_village_store_resident
+    local resident = {
+        carried = "default:wood",
+        transfer = {kind = "transfer", phase = "committed", index = 1,
+            before = "default:wood 64", after = "default:wood 63",
+            carried_before = "", carried_after = "default:wood"},
+    }
+    local source = "default:wood 64"
+    core.native_village_store_resident = function(village_id, resident_id)
+        assert(village_id == "v" and resident_id == "r")
+        return resident
+    end
+    local inventory_api = {
+        get_stockpile = function(village_id, force)
+            assert(village_id == "v" and force == true)
+            return {source}, nil
+        end,
+    }
+    core.native_village_register_resident_inventory_api(inventory_api)
+    local reconciled, reason = inventory_api.reconcile_carry_transfer(
+        "v", "r", true)
+    assert(reconciled == nil and reason == "transfer conflict" and
+        source == "default:wood 64" and resident.transfer ~= nil)
+    source = "default:wood 62"
+    reconciled, reason = inventory_api.reconcile_carry_transfer(
+        "v", "r", true)
+    assert(reconciled == nil and reason == "transfer conflict" and
+        source == "default:wood 62" and resident.transfer ~= nil)
+    core.native_village_store_resident = old_store_resident
+end
 local batch_items = core.native_village_build_batch_items(
     {{item = "a:wood"}, {item = "b:stone"}, {item = "a:wood"}}, 2)
 assert(batch_items["b:stone"] and batch_items["a:wood"] and

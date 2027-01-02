@@ -3,7 +3,10 @@
 // Copyright (C) 2010-2013 celeron55, Perttu Ahola <celeron55@gmail.com>
 // Copyright (C) 2013-2020 Minetest core developers & community
 
-#include "log_types.h"
+// fm:
+#include "server/fm_mob_environment.h"
+// ===
+
 #include "luaentity_sao.h"
 #include "AnimSpec.h"
 #include "collision.h"
@@ -149,6 +152,11 @@ void LuaEntitySAO::step(float dtime, bool send_recommended)
 void LuaEntitySAO::stepWithCollision(
 		float dtime, bool send_recommended, CollisionMoveResult *result)
 {
+	// fm:
+	// A paired food transfer freezes both owners until the durable journal commits.
+	if (m_env->getMobEnvironment().isMobFoodTransferCommitPending(getGUID()))
+		return;
+	// ===
 	if (!m_properties_sent) {
 		std::string str = getPropertyPacket();
 		// create message and add to list
@@ -331,13 +339,9 @@ void LuaEntitySAO::getStaticData(std::string *result) const
 	// name
 	os<<serializeString16(m_init_name);
 	// state
-	if(m_registered){
-		std::string state = m_env->getScriptIface()->
-			luaentity_GetStaticdata(m_id);
-		os<<serializeString32(state);
-	} else {
-		os<<serializeString32(m_init_state);
-	}
+	// fm:
+	os << serializeString32(getStaticState());
+	// ===
 	writeU16(os, m_hp);
 	writeV3F1000(os, clampToF1000(m_velocity));
 	// yaw

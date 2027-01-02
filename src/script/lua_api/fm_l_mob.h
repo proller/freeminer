@@ -403,6 +403,7 @@ private:
 	static int l_native_mob_job_claim_api_renew(lua_State *L);
 	static int l_native_mob_register_retarget_work_api(lua_State *L);
 	static int l_native_mob_retarget_work_api(lua_State *L);
+	static int l_native_mob_spawner_action(lua_State *L);
 	static int l_native_mob_register_travel_api(lua_State *L);
 	static int l_native_mob_travel_api_start(lua_State *L);
 	static int l_native_mob_register_job_dependencies_api(lua_State *L);

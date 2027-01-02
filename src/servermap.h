@@ -54,6 +54,7 @@ class ServerMap : public Map
 {
 public:
 	// fm:
+	static v3s16 getEmergeExtraBorder() { return EMERGE_EXTRA_BORDER; }
 	virtual weather::heat_t updateBlockHeat(ServerEnvironment *env, const v3pos_t &p,
 			MapBlock *block = nullptr,
 			unordered_map_v3bpos<weather::heat_t> *cache = nullptr,

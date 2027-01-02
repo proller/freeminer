@@ -705,6 +705,7 @@ void ModApiFmMob::Initialize(lua_State *L, int top)
 			l_native_mob_register_job_claim_api, top);
 	registerFunction(L, "native_mob_register_retarget_work_api",
 			l_native_mob_register_retarget_work_api, top);
+	registerFunction(L, "native_mob_spawner_action", l_native_mob_spawner_action, top);
 	registerFunction(
 			L, "native_mob_register_travel_api", l_native_mob_register_travel_api, top);
 	registerFunction(L, "native_mob_worker_runtime_context",

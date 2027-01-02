@@ -24,11 +24,25 @@
 #include "scripting_server.h"
 #include "server.h"
 #include "serverenvironment.h"
+// fm:
+#include "server/fm_mob_environment.h"
+// ===
 #include "util/serialize.h"
 #include <sstream>
+// fm:
+#include "exceptions.h"
+// ===
 
 namespace epixel
 {
+
+// fm:
+namespace
+{
+constexpr char FM_ITEM_STATIC_PREFIX[] = "fm:item-stack:v1:";
+constexpr std::size_t FM_ITEM_STATIC_PREFIX_SIZE = sizeof(FM_ITEM_STATIC_PREFIX) - 1;
+} // namespace
+// ===
 
 ItemSAO::ItemSAO(ServerEnvironment *env, v3opos_t pos,
 		const std::string &name, const std::string &state):
@@ -56,6 +70,43 @@ ItemSAO::ItemSAO(ServerEnvironment *env, v3opos_t pos,
 ItemSAO::~ItemSAO()
 {
 }
+
+// fm:
+// ItemSAO owns its authoritative stack in C++; do not serialize the parallel
+// Lua entity table, which can lag behind native stack mutations.
+std::string ItemSAO::getStaticState() const
+{
+	if (m_item_stack.empty())
+		return LuaEntitySAO::getStaticState();
+	return std::string(FM_ITEM_STATIC_PREFIX) + m_item_stack.getItemString();
+}
+// ===
+
+// fm:
+bool ItemSAO::takeOneItem(ItemStack *taken, bool sync_static_state)
+{
+	if (m_env->getMobEnvironment().isMobFoodTransferCommitPending(getGUID()))
+		return false;
+	if (!taken || m_item_stack.empty() || isGone())
+		return false;
+
+	*taken = m_item_stack.takeItem(1);
+	m_env->getScriptIface()->fm_item_SetStack(m_id, m_item_stack.getItemString());
+	if (m_item_stack.empty()) {
+		markForRemoval();
+		if (sync_static_state)
+			m_env->getMobEnvironment().syncActiveObjectStaticState(this);
+		return true;
+	}
+
+	if (!m_prop.textures.empty())
+		m_prop.textures[0] = m_item_stack.name;
+	notifyObjectPropertiesModified();
+	if (sync_static_state)
+		m_env->getMobEnvironment().syncActiveObjectStaticState(this);
+	return true;
+}
+// ===
 
 ServerActiveObject* ItemSAO::create(ServerEnvironment *env, v3opos_t pos,
 		const std::string &data)
@@ -86,6 +137,17 @@ ServerActiveObject* ItemSAO::create(ServerEnvironment *env, v3opos_t pos,
 	infostream << "ItemSAO::create(name=\"" << name << "\" state=\""
 			<< state << "\")" << std::endl;
 	epixel::ItemSAO *sao = new epixel::ItemSAO(env, pos, name, state);
+	// fm:
+	if (state.compare(0, FM_ITEM_STATIC_PREFIX_SIZE, FM_ITEM_STATIC_PREFIX) == 0) {
+		try {
+			sao->m_item_stack.deSerialize(
+					state.substr(FM_ITEM_STATIC_PREFIX_SIZE), env->getGameDef()->idef());
+		} catch (const SerializationError &e) {
+			warningstream << "ItemSAO::create(): invalid native item stack: " << e.what()
+						  << std::endl;
+		}
+	}
+	// ===
 	sao->m_hp = hp;
 	sao->setVelocity(velocity);
 	sao->setRotation({0, yaw, 0});
@@ -98,6 +160,11 @@ void ItemSAO::addedToEnvironment(u32 dtime_s)
 	m_env->getScriptIface()->
 		luaentity_Add(m_id, m_init_name.c_str(), true);
 	m_registered = true;
+	// fm:
+	if (!m_item_stack.empty())
+		m_env->getScriptIface()->luaentity_Activate(
+				m_id, m_item_stack.getItemString(), dtime_s);
+	// ===
 
 	// Add an axis to make entity do a little jump
 	setVelocity(v3f(0, 2 * BS, 0));
@@ -111,6 +178,11 @@ void ItemSAO::addedToEnvironment(u32 dtime_s)
 
 void ItemSAO::step(float dtime, bool send_recommended)
 {
+	// fm:
+	// Keep the item stack and transfer journal stable while a paired commit retries.
+	if (m_env->getMobEnvironment().isMobFoodTransferCommitPending(getGUID()))
+		return;
+	// ===
 	LuaEntitySAO::step(dtime, send_recommended);
 
 	m_timer_before_loot -= dtime;
